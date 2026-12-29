@@ -138,13 +138,21 @@ def fetch_tours():
     headers = {"User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X)"}
     tg_web = "https://" + "t.me" + "/s/"
 
+    # 10 проверенных белорусских Telegram-каналов туроператоров и агентств
     sources = [
         ("Ростинг TG", tg_web + "rosting_by"),
         ("Coral BY TG", tg_web + "coraltravel_by"),
         ("TEZ BY TG", tg_web + "teztour_belarus"),
         ("Интерсити TG", tg_web + "intercity_by"),
-        ("Аэробелсервис TG", tg_web + "belservice_by")
+        ("Аэробелсервис TG", tg_web + "belservice_by"),
+        ("Softtour TG", tg_web + "softtour_by"),
+        ("TH.BY Горящие", tg_web + "travelhouse_minsk"),
+        ("Горящие Минск", tg_web + "travelby"),
+        ("Белтурист TG", tg_web + "beltourizm"),
+        ("Санни Холидейз", tg_web + "sunnyholidays_by")
     ]
+
+    USD_TO_BYN = 3.25  # Ориентировочный курс для постов с ценами в USD
 
     for source_name, url in sources:
         try:
@@ -162,12 +170,30 @@ def fetch_tours():
                 if "минск" not in text_low:
                     continue
 
-                price_match = re.search(r"(\d[\d\s]{2,6})\s*(?:byn|р\.|руб)", text_low)
-                if not price_match:
+                # Определяем, указана ли цена за 1 человека (1/2 DBL)
+                per_person = any(
+                    k in text_low for k in ["за 1 чел", "за человека", "1/2 dbl", "на человека"]
+                )
+
+                # Поиск цены в BYN или USD
+                byn_match = re.search(r"(\d[\d\s]{2,6})\s*(?:byn|р\.|руб)", text_low)
+                usd_match = re.search(r"(?:от\s*)?(\d[\d\s]{2,5})\s*(?:usd|\$)", text_low)
+
+                if byn_match:
+                    raw_price = int(re.sub(r"\s+", "", byn_match.group(1)))
+                elif usd_match:
+                    raw_usd = int(re.sub(r"\s+", "", usd_match.group(1)))
+                    raw_price = int(raw_usd * USD_TO_BYN)
+                else:
                     continue
-                raw_price = int(re.sub(r"\s+", "", price_match.group(1)))
-                # Пересчёт на 4 взр / 2 номера, если цена указана за 1 номер (2 взр)
-                total_price = raw_price * 2 if raw_price < 7500 else raw_price
+
+                # Пересчёт на 4 взрослых (2 стандартных номера)
+                if per_person:
+                    total_price = raw_price * 4
+                elif raw_price < 7500:
+                    total_price = raw_price * 2
+                else:
+                    total_price = raw_price
 
                 nights_match = re.search(r"(\d{1,2})\s*ноч", text_low)
                 nights = int(nights_match.group(1)) if nights_match else 7
