@@ -38,13 +38,25 @@ TARGET_HOTELS = {
 }
 
 SOURCES = [
-    ("Sunny-days", "https://sunny-days.by"),
-    ("Sunny-days Главная", "https://sunny-days.by"),
-    ("Turmarket", "https://turmarket.by"),
-    ("Holiday.by", "https://holiday.by"),
-    ("Softtour", "https://softtour.by"),
+    # Агрегаторы горящих туров РБ
+    ("Sunny-days", "https://sunny-days.by/goryashchie-tury/egipet.html"),
+    ("Sunny-days Шарм", "https://sunny-days.by"),
+    ("Turmarket", "https://www.turmarket.by/stranyi/egipet/otdyix-v-sharm-el-shejxe/"),
+    ("Holiday.by", "https://www.holiday.by/countries/Egypt/sharm_el_sheyh/tours/iz-minska/lastminute"),
+    ("Holiday.by Все", "https://www.holiday.by/countries/Egypt/tours"),
+    ("Softtour", "https://www.softtour.by/tour/country/egypt/hot/resort/sharm-el-sheikh/town/minsk"),
+    ("Tury.by", "https://tury.by/tours/egipet/"),
+    ("Podbortura.by", "https://podbortura.by/tury-v-egipet/"),
+    ("Belturizm.by", "https://belturizm.by/poisk-tura/tury-v-egipet/sharm-el-sheykh/"),
+
+    # Прямые белорусские туроператоры
+    ("Coral Travel BY", "https://www.coral.by/tours/egipet/sharmeshsheyh/"),
+    ("TEZ TOUR BY", "https://tourist.teztour.by/countries/egypt.ru.html"),
+    ("Интерсити", "https://intercity.by"),
+    ("Аэробелсервис", "https://abs.by"),
     ("Ростинг TG", "https://t.me"),
 ]
+
 
 
 def load_json(path, default):
@@ -208,9 +220,29 @@ def scan_tours(cfg, history, is_manual_request):
 
                 hotel_label, is_top_pick = matched_info
 
-                if only_ai and re.search(r"\b(?:hb|bb|ro|завтрак|полупансион)\b", lower_text):
-                    if not re.search(r"\b(?:ai|uai|все включено|всё включено)\b", lower_text):
-                        continue
+                has_good_meal = bool(
+                    re.search(
+                        r"\b(?:ai|uai|ual|all|ai\+|ultra|все включено|всё включено|ультра)\b",
+                        lower_text,
+                    )
+                )
+                has_low_meal = bool(
+                    re.search(
+                        r"\b(?:hb|bb|ro|fb|завтрак|полупансион|полный пансион)\b",
+                        lower_text,
+                    )
+                )
+
+                if only_ai and has_low_meal and not has_good_meal:
+                    continue
+
+                is_ultra = bool(re.search(r"\b(?:uai|ual|ultra|ультра|ai\+)\b", lower_text))
+                if is_ultra:
+                    meal_txt = "UAI (Ультра)"
+                elif has_good_meal:
+                    meal_txt = "AI"
+                else:
+                    meal_txt = "AI / уточнить"
 
                 nights_match = re.search(r"(\d{1,2})\s*ноч", lower_text)
                 nights_num = int(nights_match.group(1)) if nights_match else 0
@@ -250,7 +282,7 @@ def scan_tours(cfg, history, is_manual_request):
 
                 card = (
                     f"{badge}🏨 <b>{hotel_label}</b>\n"
-                    f"📅 Вылет: <b>{date_str}</b> | 🌙 <b>{nights_txt}</b>\n"
+                    f"📅 Вылет: <b>{date_str}</b> | 🌙 <b>{nights_txt}</b> | 🍽 <b>{meal_txt}</b>\n"
                     f"💰 1 номер: <b>{room_price} BYN</b> | 4 чел: <b>{total_4_pax} BYN</b>\n"
                     f"🔗 <a href='{direct_url}'>Открыть тур ({source_name})</a>"
                 )
