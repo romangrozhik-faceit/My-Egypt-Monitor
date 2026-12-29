@@ -26,17 +26,16 @@ MIN_STARS = 4                   # Строго от 4 звезд и выше
 VALID_MEALS = ["AI", "UAI", "UAL", "ALL", "ВСЕ ВКЛЮЧЕНО", "ВСЁ ВКЛЮЧЕНО", "УЛЬТРА"]
 TARGET_RESORTS = ["шарм", "sharm", "хургад", "hurghada", "макади", "makadi", "сахл", "sahl"]
 
-# Белый список (25 проверенных отелей Шарма и Хургады для маркировки)
+# Белый список (15 проверенных отелей под ваши критерии: пляж, еда, балконы, без браслетов)
 WHITELIST_KEYWORDS = [
+    # Шарм-эль-Шейх (9 отелей)
     "jaz fanara", "movenpick", "mövenpick", "novotel sharm",
-    "renaissance sharm", "reef oasis blue bay", "sentido reef oasis",
-    "sunrise diamond", "sunrise arabian", "sunrise remal",
-    "white hills", "monte carlo sharm", "grand rotana",
-    "iberotel palace", "seti sharm", "gafy resort",
+    "reef oasis blue bay", "sentido reef oasis", "sunrise diamond",
+    "iberotel palace", "monte carlo sharm",
+    # Хургада и Макади (6 отелей)
     "sunrise crystal bay", "steigenberger aldau", "steigenberger pure",
-    "rixos premium magawish", "pickalbatros white beach", "albatros white beach",
-    "pickalbatros citadel", "albatros citadel", "desert rose",
-    "sunrise royal makadi", "jaz makadina", "meraki resort"
+    "pickalbatros citadel", "albatros citadel",
+    "desert rose", "sunrise royal makadi"
 ]
 
 MAIN_KEYBOARD = {
@@ -120,8 +119,8 @@ def check_tour_valid(tour, max_budget):
     if not any(r in location_low for r in TARGET_RESORTS):
         return False
     return True
-    # ================= ПАРСИНГ ИСТОЧНИКОВ =================
-def parse_line_or_card(text, link, source_name, resort_hint="", allow_default_ai=False):
+# ================= ПАРСИНГ ИСТОЧНИКОВ =================
+def parse_line_or_card(text, link, source_name, resort_hint="", allow_default_ai=False, default_type="✈️ Авиатур (Обычный)"):
     text_clean = re.sub(r"\s+", " ", text).strip()
     text_low = text_clean.lower()
 
@@ -188,6 +187,13 @@ def parse_line_or_card(text, link, source_name, resort_hint="", allow_default_ai
     else:
         resort = resort_hint
 
+    if "горящ" in text_low:
+        tour_type = "🔥 Горящий тур"
+    elif "ранн" in text_low:
+        tour_type = "📅 Раннее бронирование"
+    else:
+        tour_type = default_type
+
     return {
         "id": f"{source_name}_{hotel_name}_{total_price}_{nights}",
         "hotel": hotel_name,
@@ -197,12 +203,12 @@ def parse_line_or_card(text, link, source_name, resort_hint="", allow_default_ai
         "meal": meal,
         "price": total_price,
         "one_room": one_room_price,
-        "date": "на сайте / в посте",
+        "tour_type": tour_type,
         "source": source_name,
         "link": link
     }
 def scrape_web_page(item):
-    source_name, base_url, page_url, r_hint = item
+    source_name, base_url, page_url, r_hint, tour_type = item
     found = []
     headers = {"User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X)"}
     try:
@@ -219,7 +225,7 @@ def scrape_web_page(item):
                     link = base_url + link
                 elif not link.startswith("http"):
                     link = page_url
-                parsed = parse_line_or_card(txt, link, source_name, r_hint, allow_default_ai=True)
+                parsed = parse_line_or_card(txt, link, source_name, r_hint, allow_default_ai=True, default_type=tour_type)
                 if parsed:
                     found.append(parsed)
     except Exception as e:
@@ -251,6 +257,7 @@ def scrape_tg_channel(item):
             if not post_resort:
                 continue
 
+            tg_type = "🔥 Горящий тур (TG)" if "горящ" in full_low else ("📅 Раннее бронирование (TG)" if "ранн" in full_low else "✈️ Авиатур (TG)")
             post_link = msg_wrap.get("data-post", "")
             direct_link = ("https://" + "t.me/" + post_link) if post_link else url.replace("/s/", "/")
 
@@ -268,13 +275,13 @@ def scrape_tg_channel(item):
                             enriched += " UAI"
                         elif "всё включено" in full_low or "все включено" in full_low or " ai" in full_low:
                             enriched += " AI"
-                    parsed = parse_line_or_card(enriched, direct_link, source_name, post_resort, allow_default_ai=False)
+                    parsed = parse_line_or_card(enriched, direct_link, source_name, post_resort, allow_default_ai=False, default_type=tg_type)
                     if parsed:
                         found.append(parsed)
                         found_in_lines += 1
 
             if found_in_lines == 0:
-                parsed = parse_line_or_card(full_text, direct_link, source_name, post_resort, allow_default_ai=False)
+                parsed = parse_line_or_card(full_text, direct_link, source_name, post_resort, allow_default_ai=False, default_type=tg_type)
                 if parsed:
                     found.append(parsed)
     except Exception as e:
@@ -284,24 +291,24 @@ def scrape_tg_channel(item):
 def fetch_tours():
     p = "https://"
     web_sources = [
-        ("Sunny-days", p + "sunny-days.by", p + "sunny-days.by/", ""),
-        ("Sunny-days", p + "sunny-days.by", p + "sunny-days.by/goryashchie-tury/", ""),
-        ("Sunny-days", p + "sunny-days.by", p + "sunny-days.by/tury-v-egipet/", ""),
-        ("Sunny-days", p + "sunny-days.by", p + "sunny-days.by/aviaturi/egipet.html", ""),
-        ("Sunny-days", p + "sunny-days.by", p + "sunny-days.by/rannee-bronirovanie/egipet.html", ""),
-        ("Turmarket", p + "turmarket.by", p + "turmarket.by/", ""),
-        ("Turmarket", p + "turmarket.by", p + "turmarket.by/tury/egipet/", ""),
-        ("Holiday.by", p + "www.holiday.by", p + "www.holiday.by/tours/otdyh-v-egipte-vse-vklucheno-iz-minska-goryashie", ""),
-        ("Holiday.by", p + "www.holiday.by", p + "www.holiday.by/tours/egypt", ""),
-        ("Softtour", p + "softtour.by", p + "softtour.by/tury-v-egipet/", ""),
-        ("Tury.by", p + "tury.by", p + "tury.by/tours/egypt", ""),
-        ("Belturizm", p + "belturizm.by", p + "belturizm.by/tury-v-egipet/", ""),
-        ("Podbortura", p + "podbortura.by", p + "podbortura.by/egipet/", ""),
-        ("Интерсити", p + "intercity.by", p + "intercity.by/countries/egipet/", ""),
-        ("Ростинг", p + "rosting.by", p + "rosting.by/countries/egypt/", ""),
-        ("TravelHouse", p + "th.by", p + "th.by/tours/egypt/", ""),
-        ("Alltour", p + "alltour.by", p + "alltour.by/tury-v-egipet/", ""),
-        ("Travel.by", p + "travel.by", p + "travel.by/tours/egypt", "")
+        ("Sunny-days", p + "sunny-days.by", p + "sunny-days.by/", "", "🏷 Акция / Витрина"),
+        ("Sunny-days", p + "sunny-days.by", p + "sunny-days.by/goryashchie-tury/", "", "🔥 Горящий тур"),
+        ("Sunny-days", p + "sunny-days.by", p + "sunny-days.by/tury-v-egipet/", "", "✈️ Авиатур (Обычный)"),
+        ("Sunny-days", p + "sunny-days.by", p + "sunny-days.by/aviaturi/egipet.html", "", "✈️ Авиатур (Обычный)"),
+        ("Sunny-days", p + "sunny-days.by", p + "sunny-days.by/rannee-bronirovanie/egipet.html", "", "📅 Раннее бронирование"),
+        ("Turmarket", p + "turmarket.by", p + "turmarket.by/", "", "🏷 Витрина"),
+        ("Turmarket", p + "turmarket.by", p + "turmarket.by/tury/egipet/", "", "✈️ Авиатур (Обычный)"),
+        ("Holiday.by", p + "www.holiday.by", p + "www.holiday.by/tours/otdyh-v-egipte-vse-vklucheno-iz-minska-goryashie", "", "🔥 Горящий тур"),
+        ("Holiday.by", p + "www.holiday.by", p + "www.holiday.by/tours/egypt", "", "✈️ Авиатур (Обычный)"),
+        ("Softtour", p + "softtour.by", p + "softtour.by/tury-v-egipet/", "", "✈️ Авиатур (Обычный)"),
+        ("Tury.by", p + "tury.by", p + "tury.by/tours/egypt", "", "✈️ Авиатур (Обычный)"),
+        ("Belturizm", p + "belturizm.by", p + "belturizm.by/tury-v-egipet/", "", "✈️ Авиатур (Обычный)"),
+        ("Podbortura", p + "podbortura.by", p + "podbortura.by/egipet/", "", "✈️ Авиатур (Обычный)"),
+        ("Интерсити", p + "intercity.by", p + "intercity.by/countries/egipet/", "", "✈️ Авиатур (Обычный)"),
+        ("Ростинг", p + "rosting.by", p + "rosting.by/countries/egypt/", "", "✈️ Авиатур (Обычный)"),
+        ("TravelHouse", p + "th.by", p + "th.by/tours/egypt/", "", "✈️ Авиатур (Обычный)"),
+        ("Alltour", p + "alltour.by", p + "alltour.by/tury-v-egipet/", "", "✈️ Авиатур (Обычный)"),
+        ("Travel.by", p + "travel.by", p + "travel.by/tours/egypt", "", "✈️ Авиатур (Обычный)")
     ]
 
     tg_web = p + "t.me" + "/s/"
@@ -352,10 +359,12 @@ def run_scan(manual=False):
             for tour in new_tours:
                 badge = "🚨 <b>ТОП! (Белый список)</b>\n" if is_whitelisted(tour["hotel"]) else ""
                 one_room = tour.get("one_room", tour["price"] // 2)
+                t_type = tour.get("tour_type", "✈️ Авиатур (Обычный)")
                 msg = (
                     f"{badge}"
                     f"🏨 <b>{tour['hotel']}</b> ({tour['resort']})\n"
-                    f"📅 Вылет: {tour['date']} | 🌙 <b>{tour['nights']} нч</b> | 🍽 <b>{tour['meal']}</b>\n"
+                    f"📌 Тип: <b>{t_type}</b>\n"
+                    f"🌙 Ночей: <b>{tour['nights']} нч</b> | 🍽 <b>{tour['meal']}</b>\n"
                     f"💰 1 номер: {one_room} BYN | 4 чел: <b>{tour['price']} BYN</b>\n"
                     f"🔗 <a href='{tour['link']}'>Открыть тур ({tour['source']})</a>"
                 )
