@@ -1,7 +1,7 @@
 name: Monitor Sharm Tours
 
 on:
-push:
+  push:
   schedule:
     - cron: '0 */3 * * *'
   workflow_dispatch:
