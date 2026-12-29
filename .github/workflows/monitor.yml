@@ -6,6 +6,9 @@ on:
     - cron: '0 */3 * * *'
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   run-bot:
     runs-on: ubuntu-latest
@@ -19,3 +22,9 @@ jobs:
           BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
           CHAT_ID: ${{ secrets.CHAT_ID }}
         run: python bot.py
+      - name: Save price history
+        run: |
+          git config user.name "TourBot"
+          git config user.email "bot@https://github.com"
+          git add history.json
+          git diff --quiet && git diff --staged --quiet || (git commit -m "Update price history" && git push)
