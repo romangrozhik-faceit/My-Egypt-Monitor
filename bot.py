@@ -21,7 +21,7 @@ MIN_TOTAL_PRICE = 5000
 MIN_NIGHTS = 7
 MIN_STARS = 4
 VALID_MEALS = ["AI", "UAI", "UAL", "ALL", "ВСЕ ВКЛЮЧЕНО", "ВСЁ ВКЛЮЧЕНО", "УЛЬТРА"]
-TARGET_RESORTS = ["шарм", "sharm", "хургад", "hurghada", "макади", "makadi", "сахл", "sahl"]
+TARGET_RESORTS = ["шарм", "sharm", "хургад", "hurghada", "макади", "makadi", "сахл", "sahl", "египет", "egypt"]
 
 WHITELIST_KEYWORDS = [
     "jaz fanara", "movenpick", "mövenpick", "novotel sharm", "novotel beach", "novotel palm",
@@ -95,7 +95,7 @@ def parse_line_or_card(text, link, source_name, resort_hint="", allow_default_ai
     text_clean = re.sub(r"\s+", " ", text).strip()
     text_low = text_clean.lower()
 
-    if any(c in text_low for c in ["из москвы", "вылет из мск", "из спб", "из питера", "из киева"]):
+    if any(c in text_low for c in ["из москвы", "вылет из мск", "из спб", "из питера", "из киева", "индия", "гоа", "оаэ", "турция", "вьетнам", "таиланд", "тайланд"]):
         return None
 
     has_ai = bool(re.search(r"(?:uai|ual|\bai\b|\ball\b|всё включено|все включено|ультра)", text_low))
@@ -129,7 +129,7 @@ def parse_line_or_card(text, link, source_name, resort_hint="", allow_default_ai
     nights_match = re.search(r"(\d{1,2})\s*(?:ноч|нч)", text_low)
     nights = int(nights_match.group(1)) if nights_match else 7
 
-    hotel_match = re.search(r"([A-Za-zА-Яа-яЁё0-9&\-\(\)\s\'\.]{4,65}?\s*[45]\s*(?:\*|★|зв)\+?)", text_clean)
+    hotel_match = re.search(r"([A-Za-z0-9&\-\(\)\s\'\.]{4,65}?\s*[45]\s*(?:\*|★|зв)\+?)", text_clean)
     if hotel_match:
         hotel_name = hotel_match.group(1).strip(" -–—•|🏨✨🔥,")
         hotel_name = re.sub(r"^(?:египет|шарм-эль-шейх|хургада|макади|сахл-хашиш)[,\s\-]+", "", hotel_name, flags=re.I)
@@ -140,7 +140,8 @@ def parse_line_or_card(text, link, source_name, resort_hint="", allow_default_ai
         stars = int(stars_m.group(1)) if stars_m else (5 if is_whitelisted(text_clean) else 0)
         hotel_name = re.split(r"(?:вылет|цена|от\s*\d|\d+\s*ноч|\d+\s*нч|горящий|раннее)", text_clean, flags=re.I)[0][:60].strip(" -–—•|🏨✨🔥,")
 
-    if len(hotel_name) < 4 or "суперцены" in hotel_name.lower():
+    bad_names = ["суперцены", "в отеле", "ночей в", "подбор тура", "горящие туры"]
+    if len(hotel_name) < 4 or any(b in hotel_name.lower() for b in bad_names):
         return None
 
     if any(x in text_low for x in ["uai", "ual", "ультра", "ultra"]):
@@ -153,15 +154,17 @@ def parse_line_or_card(text, link, source_name, resort_hint="", allow_default_ai
         meal = ""
 
     combined_loc = (resort_hint + " " + text_low)
-    hurgada_kw = ["хургад", "hurghada", "макади", "makadi", "сахл", "sahl", "desert rose", "albatros palace", "citadel", "crystal bay", "dana beach", "titanic", "jaz makadi", "steigenberger", "serenity", "baron palace"]
-    sharm_kw = ["шарм", "sharm", "наама", "naama", "рас-ум", "шаркс", "набк", "хадаба", "charmillion", "domina", "cyrene", "continental plaza", "jaz fanara", "reef oasis", "iberotel palace", "monte carlo", "novotel", "movenpick", "mövenpick", "sunrise diamond", "sultan gardens", "rixos", "savoy", "baron resort"]
+    hurgada_kw = ["хургад", "hurghada", "макади", "makadi", "сахл", "sahl", "desert rose", "albatros palace", "citadel", "crystal bay", "dana beach", "titanic", "jaz makadi", "steigenberger", "serenity", "baron palace", "hilton hurghada", "pharaoh", "premier le reve", "pyramisa", "tropitel sahl", "aladdin", "ali baba", "jungle aqua", "meraki", "sindbad"]
+    sharm_kw = ["шарм", "sharm", "наама", "naama", "рас-ум", "шаркс", "набк", "хадаба", "charmillion", "domina", "cyrene", "continental plaza", "jaz fanara", "reef oasis", "iberotel palace", "monte carlo", "novotel", "movenpick", "mövenpick", "sunrise diamond", "sultan gardens", "rixos", "savoy", "baron resort", "baron palms", "cleopatra", "concorde", "coral sea", "dreams beach", "faraana", "gafy", "ghazala", "island view", "jaz belvedere", "jaz mirabel", "maritim", "marriott sharm", "nubian", "parrotel", "rehana", "renaissance", "sheraton sharm", "sierra", "siva sharm", "stella di mare", "sunrise montemare", "xperience"]
 
     if any(x in combined_loc for x in hurgada_kw):
         resort = "Хургада"
     elif any(x in combined_loc for x in sharm_kw):
         resort = "Шарм-эль-Шейх"
+    elif "египет" in combined_loc or "egypt" in combined_loc or resort_hint:
+        resort = resort_hint if resort_hint else "Египет"
     else:
-        resort = resort_hint
+        resort = ""
 
     if "горящ" in text_low:
         tour_type = "🔥 Горящий тур"
@@ -195,10 +198,7 @@ def scrape_web_page(item):
         soup = BeautifulSoup(resp.text, "html.parser")
         for block in soup.find_all(["div", "article", "li", "tr"]):
             txt = block.get_text(" ", strip=True)
-            if not (25 < len(txt) < 450) or not price_rx.search(txt):
-                continue
-            # Пропускаем внешние контейнеры, внутри которых есть дочерние карточки с ценами
-            if any(price_rx.search(child.get_text(" ", strip=True)) for child in block.find_all(["div", "article", "li"], recursive=False)):
+            if not (25 < len(txt) < 420) or not price_rx.search(txt):
                 continue
             a_tag = block.find("a", href=True)
             link = a_tag["href"] if a_tag else page_url
@@ -234,6 +234,8 @@ def scrape_tg_channel(item):
                 post_resort = "Хургада"
             elif any(x in full_low for x in ["шарм", "наама", "рас-ум"]):
                 post_resort = "Шарм-эль-Шейх"
+            elif "египет" in full_low:
+                post_resort = "Египет"
             if not post_resort:
                 continue
 
@@ -271,24 +273,24 @@ def scrape_tg_channel(item):
 def fetch_tours():
     p = "https://"
     web_sources = [
-        ("Sunny-days", p + "sunny-days.by", p + "sunny-days.by/", "", "🏷 Акция / Витрина"),
-        ("Sunny-days", p + "sunny-days.by", p + "sunny-days.by/goryashchie-tury/", "", "🔥 Горящий тур"),
-        ("Sunny-days", p + "sunny-days.by", p + "sunny-days.by/tury-v-egipet/", "", "✈️ Авиатур"),
-        ("Sunny-days", p + "sunny-days.by", p + "sunny-days.by/aviaturi/egipet.html", "", "✈️ Авиатур"),
-        ("Sunny-days", p + "sunny-days.by", p + "sunny-days.by/rannee-bronirovanie/egipet.html", "", "📅 Раннее бронирование"),
+        ("Sunny-days", p + "sunny-days.by", p + "sunny-days.by/", "Египет", "🏷 Акция / Витрина"),
+        ("Sunny-days", p + "sunny-days.by", p + "sunny-days.by/goryashchie-tury/", "Египет", "🔥 Горящий тур"),
+        ("Sunny-days", p + "sunny-days.by", p + "sunny-days.by/tury-v-egipet/", "Египет", "✈️ Авиатур"),
+        ("Sunny-days", p + "sunny-days.by", p + "sunny-days.by/aviaturi/egipet.html", "Египет", "✈️ Авиатур"),
+        ("Sunny-days", p + "sunny-days.by", p + "sunny-days.by/rannee-bronirovanie/egipet.html", "Египет", "📅 Раннее бронирование"),
         ("Turmarket", p + "turmarket.by", p + "turmarket.by/", "", "🏷 Витрина"),
-        ("Turmarket", p + "turmarket.by", p + "turmarket.by/tury/egipet/", "", "✈️ Авиатур"),
-        ("Holiday.by", p + "www.holiday.by", p + "www.holiday.by/tours/otdyh-v-egipte-vse-vklucheno-iz-minska-goryashie", "", "🔥 Горящий тур"),
-        ("Holiday.by", p + "www.holiday.by", p + "www.holiday.by/tours/egypt", "", "✈️ Авиатур"),
-        ("Softtour", p + "softtour.by", p + "softtour.by/tury-v-egipet/", "", "✈️ Авиатур"),
-        ("Tury.by", p + "tury.by", p + "tury.by/tours/egypt", "", "✈️ Авиатур"),
-        ("Belturizm", p + "belturizm.by", p + "belturizm.by/tury-v-egipet/", "", "✈️ Авиатур"),
-        ("Podbortura", p + "podbortura.by", p + "podbortura.by/egipet/", "", "✈️ Авиатур"),
-        ("Интерсити", p + "intercity.by", p + "intercity.by/countries/egipet/", "", "✈️ Авиатур"),
-        ("Ростинг", p + "rosting.by", p + "rosting.by/countries/egypt/", "", "✈️ Авиатур"),
-        ("TravelHouse", p + "th.by", p + "th.by/tours/egypt/", "", "✈️ Авиатур"),
-        ("Alltour", p + "alltour.by", p + "alltour.by/tury-v-egipet/", "", "✈️ Авиатур"),
-        ("Travel.by", p + "travel.by", p + "travel.by/tours/egypt", "", "✈️ Авиатур")
+        ("Turmarket", p + "turmarket.by", p + "turmarket.by/tury/egipet/", "Египет", "✈️ Авиатур"),
+        ("Holiday.by", p + "www.holiday.by", p + "www.holiday.by/tours/otdyh-v-egipte-vse-vklucheno-iz-minska-goryashie", "Египет", "🔥 Горящий тур"),
+        ("Holiday.by", p + "www.holiday.by", p + "www.holiday.by/tours/egypt", "Египет", "✈️ Авиатур"),
+        ("Softtour", p + "softtour.by", p + "softtour.by/tury-v-egipet/", "Египет", "✈️ Авиатур"),
+        ("Tury.by", p + "tury.by", p + "tury.by/tours/egypt", "Египет", "✈️ Авиатур"),
+        ("Belturizm", p + "belturizm.by", p + "belturizm.by/tury-v-egipet/", "Египет", "✈️ Авиатур"),
+        ("Podbortura", p + "podbortura.by", p + "podbortura.by/egipet/", "Египет", "✈️ Авиатур"),
+        ("Интерсити", p + "intercity.by", p + "intercity.by/countries/egipet/", "Египет", "✈️ Авиатур"),
+        ("Ростинг", p + "rosting.by", p + "rosting.by/countries/egypt/", "Египет", "✈️ Авиатур"),
+        ("TravelHouse", p + "th.by", p + "th.by/tours/egypt/", "Египет", "✈️ Авиатур"),
+        ("Alltour", p + "alltour.by", p + "alltour.by/tury-v-egipet/", "Египет", "✈️ Авиатур"),
+        ("Travel.by", p + "travel.by", p + "travel.by/tours/egypt", "Египет", "✈️ Авиатур")
     ]
     tg_web = p + "t.me" + "/s/"
     tg_sources = [
