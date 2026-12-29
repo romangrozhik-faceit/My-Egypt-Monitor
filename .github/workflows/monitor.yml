@@ -3,7 +3,7 @@ name: Monitor Sharm Tours
 on:
   push:
   schedule:
-    - cron: '0 */3 * * *'
+    - cron: '*/10 * * * *' # Проверка нажатий кнопок в Telegram каждые 10 минут
   workflow_dispatch:
 
 permissions:
@@ -22,9 +22,9 @@ jobs:
           BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
           CHAT_ID: ${{ secrets.CHAT_ID }}
         run: python bot.py
-      - name: Save price history
+      - name: Save state
         run: |
           git config user.name "TourBot"
-          git config user.email "bot@https://github.com"
-          git add history.json
-          git diff --quiet && git diff --staged --quiet || (git commit -m "Update price history" && git push)
+          git config user.email "bot@github.com"
+          git add history.json config.json
+          git diff --quiet && git diff --staged --quiet || (git commit -m "Update bot state" && git push)
