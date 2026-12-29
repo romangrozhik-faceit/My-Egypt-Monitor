@@ -138,11 +138,11 @@ def fetch_tours():
     headers = {"User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X)"}
     tg_web = "https://" + "t.me" + "/s/"
 
-    # 10 проверенных белорусских Telegram-каналов туроператоров и агентств
+    # Проверенные белорусские Telegram-каналы туроператоров и агентств
     sources = [
+        ("TEZ TOUR BY", tg_web + "teztourby"),
         ("Ростинг TG", tg_web + "rosting_by"),
         ("Coral BY TG", tg_web + "coraltravel_by"),
-        ("TEZ BY TG", tg_web + "teztour_belarus"),
         ("Интерсити TG", tg_web + "intercity_by"),
         ("Аэробелсервис TG", tg_web + "belservice_by"),
         ("Softtour TG", tg_web + "softtour_by"),
@@ -152,7 +152,7 @@ def fetch_tours():
         ("Санни Холидейз", tg_web + "sunnyholidays_by")
     ]
 
-    USD_TO_BYN = 3.25  # Ориентировочный курс для постов с ценами в USD
+    USD_TO_BYN = 3.25
 
     for source_name, url in sources:
         try:
@@ -165,17 +165,13 @@ def fetch_tours():
             for msg in messages[-20:]:
                 text = msg.get_text(" ", strip=True)
                 text_low = text.lower()
-                if not any(r in text_low for r in TARGET_RESORTS):
-                    continue
-                if "минск" not in text_low:
+                if not any(r in text_low for r in TARGET_RESORTS) or "минск" not in text_low:
                     continue
 
-                # Определяем, указана ли цена за 1 человека (1/2 DBL)
                 per_person = any(
                     k in text_low for k in ["за 1 чел", "за человека", "1/2 dbl", "на человека"]
                 )
 
-                # Поиск цены в BYN или USD
                 byn_match = re.search(r"(\d[\d\s]{2,6})\s*(?:byn|р\.|руб)", text_low)
                 usd_match = re.search(r"(?:от\s*)?(\d[\d\s]{2,5})\s*(?:usd|\$)", text_low)
 
@@ -187,7 +183,6 @@ def fetch_tours():
                 else:
                     continue
 
-                # Пересчёт на 4 взрослых (2 стандартных номера)
                 if per_person:
                     total_price = raw_price * 4
                 elif raw_price < 7500:
@@ -223,7 +218,54 @@ def fetch_tours():
         except Exception as e:
             print(f"Ошибка источника {source_name}: {e}")
 
+    # Парсинг витрины горящих туров с сайта Sunny-days.by
+    try:
+        sd_url = "https://" + "sunny-days.by"
+        resp = requests.get(sd_url, headers=headers, timeout=15)
+        if resp.status_code == 200:
+            soup = BeautifulSoup(resp.text, "html.parser")
+            for card in soup.find_all(["div", "article"], class_=re.compile(r"tour|hot|card|item", re.I)):
+                text = card.get_text(" ", strip=True)
+                text_low = text.lower()
+                if not any(r in text_low for r in TARGET_RESORTS) or "минск" not in text_low:
+                    continue
+
+                price_match = re.search(r"(\d[\d\s]{2,6})\s*(?:byn|р\.|руб)", text_low)
+                if not price_match:
+                    continue
+                raw_price = int(re.sub(r"\s+", "", price_match.group(1)))
+                total_price = raw_price * 2 if raw_price < 7500 else raw_price
+
+                nights_match = re.search(r"(\d{1,2})\s*ноч", text_low)
+                nights = int(nights_match.group(1)) if nights_match else 7
+
+                stars_match = re.search(r"([45])\s*\*", text)
+                stars = int(stars_match.group(1)) if stars_match else 0
+
+                meal = (
+                    "UAI" if ("uai" in text_low or "ультра" in text_low)
+                    else ("AI" if ("ai" in text_low or "всё включено" in text_low or "все включено" in text_low) else "")
+                )
+                resort = "Хургада" if any(x in text_low for x in ["хургад", "макади", "сахл"]) else "Шарм-эль-Шейх"
+                title = text[:65].strip() + "..."
+
+                tours.append({
+                    "id": f"SunnyDays_{total_price}_{nights}_{title[:20]}",
+                    "hotel": title,
+                    "resort": resort,
+                    "nights": nights,
+                    "stars": stars,
+                    "meal": meal,
+                    "price": total_price,
+                    "date": "Ближайшие вылеты",
+                    "source": "Sunny-days.by",
+                    "link": sd_url
+                })
+    except Exception as e:
+        print(f"Ошибка сайта Sunny-days.by: {e}")
+
     return tours
+    
     # ================= ОСНОВНОЙ ЦИКЛ ПРОВЕРКИ =================
 def run_scan(manual=False):
     global is_scanning
