@@ -8,9 +8,11 @@ import requests
 from bs4 import BeautifulSoup
 
 # ================= НАСТРОЙКИ ИЗ ПЕРЕМЕННЫХ ОКРУЖЕНИЯ =================
-BOT_TOKEN = os.environ.get("BOT_TOKEN", "")
-CHAT_ID = str(os.environ.get("CHAT_ID", ""))
+BOT_TOKEN = os.environ.get("BOT_TOKEN", "").strip()
+CHAT_ID = str(os.environ.get("CHAT_ID", "")).strip()
 PORT = int(os.environ.get("PORT", 10000))
+
+TG_API_BASE = "https://" + "api.telegram.org" + "/bot"
 
 CONFIG_FILE = "config.json"
 HISTORY_FILE = "history.json"
@@ -78,8 +80,9 @@ def set_budget(new_price):
 
 def send_telegram(text, reply_markup=MAIN_KEYBOARD):
     if not BOT_TOKEN or not CHAT_ID:
+        print("ВНИМАНИЕ: Не заданы BOT_TOKEN или CHAT_ID!")
         return
-    url = f"https://telegram.org{BOT_TOKEN}/sendMessage"
+    url = f"{TG_API_BASE}{BOT_TOKEN}/sendMessage"
     payload = {
         "chat_id": CHAT_ID,
         "text": text,
@@ -89,10 +92,12 @@ def send_telegram(text, reply_markup=MAIN_KEYBOARD):
     if reply_markup:
         payload["reply_markup"] = reply_markup
     try:
-        requests.post(url, json=payload, timeout=15)
+        r = requests.post(url, json=payload, timeout=15)
+        if r.status_code != 200:
+            print(f"Ошибка Telegram API ({r.status_code}): {r.text}")
     except Exception as e:
-        print(f"Ошибка отправки в Telegram: {e}")
-# ================= ПРОВЕРКА КРИТЕРИЕВ ТУРА =================
+        print(f"Ошибка сети при отправке в Telegram: {e}")
+        # ================= ПРОВЕРКА КРИТЕРИЕВ ТУРА =================
 def is_whitelisted(hotel_name):
     name_low = hotel_name.lower()
     return any(kw in name_low for kw in WHITELIST_KEYWORDS)
@@ -131,22 +136,14 @@ def check_tour_valid(tour, max_budget):
 def fetch_tours():
     tours = []
     headers = {"User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X)"}
+    tg_web = "https://" + "t.me" + "/s/"
 
     sources = [
-        ("Holiday.by", "https://holiday.by"),
-        ("Tury.by", "https://tury.by"),
-        ("Turmarket", "https://turmarket.by"),
-        ("Softtour", "https://softtour.by"),
-        ("Sunny-days", "https://sunny-days.by"),
-        ("Podbortura", "https://podbortura.by"),
-        ("Belturizm", "https://belturizm.by"),
-        ("Coral Travel BY", "https://coral.by"),
-        ("TEZ TOUR BY", "https://tez-tour.by"),
-        ("Интерсити", "https://intercity.by"),
-        ("Аэробелсервис", "https://belservice.by"),
-        ("Ростинг TG", "https://t.me"),
-        ("Coral BY TG", "https://t.me"),
-        ("TEZ BY TG", "https://t.me")
+        ("Ростинг TG", tg_web + "rosting_by"),
+        ("Coral BY TG", tg_web + "coraltravel_by"),
+        ("TEZ BY TG", tg_web + "teztour_belarus"),
+        ("Интерсити TG", tg_web + "intercity_by"),
+        ("Аэробелсервис TG", tg_web + "belservice_by")
     ]
 
     for source_name, url in sources:
@@ -156,52 +153,52 @@ def fetch_tours():
                 continue
             soup = BeautifulSoup(resp.text, "html.parser")
 
-            if "t.me/s/" in url:
-                messages = soup.find_all("div", class_="tgme_widget_message_text")
-                for msg in messages[-15:]:
-                    text = msg.get_text(" ", strip=True)
-                    text_low = text.lower()
-                    if not any(r in text_low for r in TARGET_RESORTS):
-                        continue
-                    if "минск" not in text_low:
-                        continue
+            messages = soup.find_all("div", class_="tgme_widget_message_text")
+            for msg in messages[-20:]:
+                text = msg.get_text(" ", strip=True)
+                text_low = text.lower()
+                if not any(r in text_low for r in TARGET_RESORTS):
+                    continue
+                if "минск" not in text_low:
+                    continue
 
-                    price_match = re.search(r"(\d[\d\s]{2,6})\s*(?:byn|р\.|руб)", text_low)
-                    if not price_match:
-                        continue
-                    raw_price = int(re.sub(r"\s+", "", price_match.group(1)))
-                    total_price = raw_price * 2 if raw_price < 7500 else raw_price
+                price_match = re.search(r"(\d[\d\s]{2,6})\s*(?:byn|р\.|руб)", text_low)
+                if not price_match:
+                    continue
+                raw_price = int(re.sub(r"\s+", "", price_match.group(1)))
+                # Пересчёт на 4 взр / 2 номера, если цена указана за 1 номер (2 взр)
+                total_price = raw_price * 2 if raw_price < 7500 else raw_price
 
-                    nights_match = re.search(r"(\d{1,2})\s*ноч", text_low)
-                    nights = int(nights_match.group(1)) if nights_match else 7
+                nights_match = re.search(r"(\d{1,2})\s*ноч", text_low)
+                nights = int(nights_match.group(1)) if nights_match else 7
 
-                    stars_match = re.search(r"([45])\s*\*", text)
-                    stars = int(stars_match.group(1)) if stars_match else 0
+                stars_match = re.search(r"([45])\s*\*", text)
+                stars = int(stars_match.group(1)) if stars_match else 0
 
-                    meal = (
-                        "UAI" if ("uai" in text_low or "ультра" in text_low)
-                        else ("AI" if ("ai" in text_low or "всё включено" in text_low or "все включено" in text_low) else "")
-                    )
-                    resort = "Хургада" if any(x in text_low for x in ["хургад", "макади", "сахл"]) else "Шарм-эль-Шейх"
-                    title = text[:65].strip() + "..."
+                meal = (
+                    "UAI" if ("uai" in text_low or "ультра" in text_low)
+                    else ("AI" if ("ai" in text_low or "всё включено" in text_low or "все включено" in text_low) else "")
+                )
+                resort = "Хургада" if any(x in text_low for x in ["хургад", "макади", "сахл"]) else "Шарм-эль-Шейх"
+                title = text[:65].strip() + "..."
 
-                    tours.append({
-                        "id": f"{source_name}_{total_price}_{nights}_{title[:20]}",
-                        "hotel": title,
-                        "resort": resort,
-                        "nights": nights,
-                        "stars": stars,
-                        "meal": meal,
-                        "price": total_price,
-                        "date": "Ближайшие вылеты",
-                        "source": source_name,
-                        "link": url.replace("/s/", "/")
-                    })
+                tours.append({
+                    "id": f"{source_name}_{total_price}_{nights}_{title[:20]}",
+                    "hotel": title,
+                    "resort": resort,
+                    "nights": nights,
+                    "stars": stars,
+                    "meal": meal,
+                    "price": total_price,
+                    "date": "Ближайшие вылеты",
+                    "source": source_name,
+                    "link": url.replace("/s/", "/")
+                })
         except Exception as e:
             print(f"Ошибка источника {source_name}: {e}")
 
     return tours
-# ================= ОСНОВНОЙ ЦИКЛ ПРОВЕРКИ =================
+    # ================= ОСНОВНОЙ ЦИКЛ ПРОВЕРКИ =================
 def run_scan(manual=False):
     global is_scanning
     if is_scanning:
@@ -249,9 +246,14 @@ def telegram_polling():
     offset = 0
     while True:
         try:
-            url = f"https://telegram.org{BOT_TOKEN}/getUpdates"
+            url = f"{TG_API_BASE}{BOT_TOKEN}/getUpdates"
             resp = requests.get(url, params={"offset": offset, "timeout": 30}, timeout=35)
             data = resp.json()
+
+            if not data.get("ok"):
+                print(f"Ошибка getUpdates: {data}")
+                time.sleep(5)
+                continue
 
             for update in data.get("result", []):
                 offset = update["update_id"] + 1
@@ -323,9 +325,12 @@ class HealthHandler(BaseHTTPRequestHandler):
 
 
 if __name__ == "__main__":
+    print("Запуск бота...")
     threading.Thread(target=telegram_polling, daemon=True).start()
     threading.Thread(target=background_scheduler, daemon=True).start()
 
     server = HTTPServer(("0.0.0.0", PORT), HealthHandler)
     print(f"HTTP server started on port {PORT}")
     server.serve_forever()
+
+
