@@ -125,6 +125,7 @@ def check_tour_valid(tour, max_budget):
     if not any(r in location_low for r in TARGET_RESORTS):
         return False
     return True
+    
 # ================= ПАРСИНГ ИСТОЧНИКОВ =================
 def parse_line_or_card(text, link, source_name, resort_hint=""):
     text_clean = re.sub(r"\s+", " ", text).strip()
@@ -143,7 +144,6 @@ def parse_line_or_card(text, link, source_name, resort_hint=""):
     else:
         return None
 
-    # Пересчёт на 4 взрослых (2 номера)
     if any(k in text_low for k in ["за 1 чел", "за человека", "1/2 dbl", "на человека", "/чел"]):
         total_price = raw_price * 4
         one_room_price = raw_price * 2
@@ -180,7 +180,7 @@ def parse_line_or_card(text, link, source_name, resort_hint=""):
     combined_loc = (resort_hint + " " + text_low)
     if any(x in combined_loc for x in ["хургад", "hurghada", "макади", "makadi", "сахл", "sahl", "эль гуна", "сома бей"]):
         resort = "Хургада"
-    elif any(x in combined_loc for x in ["шарм", "sharm", "наама", "рас-ум", "шаркс", "набк", "хадаба"]):
+    elif any(x in combined_loc for x in ["шарм", "sharm", "наама", "рас-ум", "шаркс", "набк", "хадаба", "эль-паша"]):
         resort = "Шарм-эль-Шейх"
     else:
         resort = resort_hint
@@ -194,11 +194,82 @@ def parse_line_or_card(text, link, source_name, resort_hint=""):
         "meal": meal,
         "price": total_price,
         "one_room": one_room_price,
-        "date": "на сайте / в посте",
+        "date": "на сайте",
         "source": source_name,
         "link": link
     }
 
+def fetch_tourvisor_hot():
+    found = []
+    headers = {
+        "User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X)",
+        "Referer": "https://" + "sunny-days.by/"
+    }
+    tv_url = "https://" + "tourvisor.ru" + "/xml/hottours.php"
+    params = {
+        "format": "json",
+        "items": 60,
+        "city": 10,
+        "country": 1,
+        "stars": 4,
+        "meal": 7,
+        "currency": 3
+    }
+    meal_map = {
+        "7": "AI", "8": "UAI (Ультра)", "9": "UAI (Ультра)",
+        "AI": "AI", "UAI": "UAI (Ультра)", "UAL": "UAI (Ультра)", "ALL": "AI"
+    }
+    try:
+        resp = requests.get(tv_url, params=params, headers=headers, timeout=15)
+        if resp.status_code != 200:
+            return found
+        data = resp.json()
+        hot_list = data.get("hottours", {}).get("tour", [])
+        if isinstance(hot_list, dict):
+            hot_list = [hot_list]
+
+        for item in hot_list:
+            hotel = item.get("hotelname", "").strip()
+            stars = int(item.get("hotelstars", 0) or 0)
+            region = item.get("hotelregionname", "").strip()
+            nights = int(item.get("nights", 0) or 0)
+            raw_meal = str(item.get("meal", "")).upper()
+            meal = meal_map.get(raw_meal, raw_meal)
+            fly_date = item.get("flydate", "на сайте")
+
+            price_per_person = int(float(item.get("price", 0) or 0))
+            if price_per_person <= 0:
+                continue
+            one_room = price_per_person * 2
+            total_price = price_per_person * 4
+
+            full_hotel_title = f"{hotel} {stars}*" if str(stars) not in hotel else hotel
+            resort_label = f"{region}" if region else "Египет"
+
+            check_region = (region + " " + hotel).lower()
+            if any(x in check_region for x in ["хургад", "макади", "сахл", "эль гуна", "сома"]):
+                resort_type = "Хургада"
+            else:
+                resort_type = "Шарм-эль-Шейх"
+
+            tour_link = "https://" + "sunny-days.by/goryashchie-tury/"
+            found.append({
+                "id": f"TV_{hotel}_{total_price}_{nights}_{fly_date}",
+                "hotel": full_hotel_title,
+                "resort": f"{resort_type} / {resort_label}" if resort_label.lower() not in resort_type.lower() else resort_type,
+                "nights": nights,
+                "stars": stars,
+                "meal": meal,
+                "price": total_price,
+                "one_room": one_room,
+                "date": fly_date,
+                "source": "Sunny-days / Tourvisor",
+                "link": tour_link
+            })
+    except Exception as e:
+        print(f"Ошибка Tourvisor API: {e}")
+    return found
+    
 def scrape_web_page(item):
     source_name, base_url, page_url, r_hint = item
     found = []
@@ -282,10 +353,7 @@ def scrape_tg_channel(item):
 def fetch_tours():
     p = "https://"
     web_sources = [
-        ("Sunny-days", p + "sunny-days.by", p + "sunny-days.by/goryashchie-tury/egipet.html", ""),
-        ("Sunny-days", p + "sunny-days.by", p + "sunny-days.by/tury-v-egipet/", ""),
-        ("Sunny-days", p + "sunny-days.by", p + "sunny-days.by/tury-v-egipet/sharm-el-sheikh.html", "Шарм-эль-Шейх"),
-        ("Sunny-days", p + "sunny-days.by", p + "sunny-days.by/tury-v-egipet/hurghada.html", "Хургада"),
+        ("Sunny-days", p + "sunny-days.by", p + "sunny-days.by/goryashchie-tury/", ""),
         ("Holiday.by", p + "www.holiday.by", p + "www.holiday.by/tours/otdyh-v-egipte-vse-vklucheno-iz-minska-goryashie", ""),
         ("Turmarket", p + "turmarket.by", p + "turmarket.by/tury/egipet/", ""),
         ("Softtour", p + "softtour.by", p + "softtour.by/tury-v-egipet/", ""),
@@ -310,6 +378,8 @@ def fetch_tours():
     ]
 
     tours = []
+    tours.extend(fetch_tourvisor_hot())
+
     with ThreadPoolExecutor(max_workers=6) as executor:
         for res in executor.map(scrape_web_page, web_sources):
             tours.extend(res)
@@ -322,6 +392,7 @@ def fetch_tours():
         if key not in unique:
             unique[key] = t
     return list(unique.values())
+    
 # ================= ОСНОВНОЙ ЦИКЛ ПРОВЕРКИ =================
 def run_scan(manual=False):
     global is_scanning
