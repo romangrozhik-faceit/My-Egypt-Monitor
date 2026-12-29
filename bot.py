@@ -33,8 +33,26 @@ WHITELIST_KEYWORDS = [
     "desert rose", "sunrise royal makadi"
 ]
 
+FREE_MINIBAR_DETAILS = {
+    "steigenberger aldau": "вода, газировка, пиво (ежедневно)",
+    "steigenberger pure": "вода, газировка, местное пиво (ежедневно)",
+    "sunrise diamond": "вода, соки, газировка (пиво — на UAI)",
+    "sunrise crystal bay": "вода, газировка (пиво — раз в неделю)",
+    "sunrise grand select crystal bay": "вода, газировка (пиво — раз в неделю)",
+    "sunrise royal makadi": "вода, газировка (пиво — на UAI)",
+    "monte carlo sharm": "вода, кола, спрайт (без алкоголя)",
+    "royal monte carlo": "вода, газировка, пиво (ежедневно)",
+    "pickalbatros citadel": "вода, кола, фанта, спрайт (без пива)",
+    "albatros citadel": "вода, кола, фанта, спрайт (без пива)",
+    "desert rose": "вода, соки, газировка (раз в 2 дня)",
+    "sentido reef oasis": "вода и газировка (без алкоголя)"
+}
+
 MAIN_KEYBOARD = {
-    "keyboard": [[{"text": "🔄 Обновить список"}, {"text": "💰 Задать бюджет"}]],
+    "keyboard": [
+        [{"text": "🔄 Обновить список"}, {"text": "💰 Задать бюджет"}],
+        [{"text": "🧹 Очистить историю"}]
+    ],
     "resize_keyboard": True
 }
 
@@ -75,8 +93,14 @@ def send_telegram(text, reply_markup=MAIN_KEYBOARD):
         print(f"Ошибка Telegram: {e}")
 
 def is_whitelisted(hotel_name):
+    return any(kw in hotel_name.lower() for kw in WHITELIST_KEYWORDS)
+
+def get_minibar_info(hotel_name):
     name_low = hotel_name.lower()
-    return any(kw in name_low for kw in WHITELIST_KEYWORDS)
+    for kw, details in FREE_MINIBAR_DETAILS.items():
+        if kw in name_low:
+            return details
+    return None
 
 def check_tour_valid(tour, max_budget):
     if tour["price"] < MIN_TOTAL_PRICE or tour["price"] > max_budget:
@@ -104,7 +128,6 @@ def parse_line_or_card(text, link, source_name, resort_hint="", allow_default_ai
     if has_bad_meal and not has_ai:
         return None
 
-    # Поддержка цен с пробелами и копейками: "3 496BYN", "3082.66 BYN", "2 197,86 BYN"
     byn_matches = re.findall(r"(\d[\d\s]{2,6})(?:[.,]\d{1,2})?\s*(?:byn|бел\.?\s*руб|р\.|руб)", text_low)
     usd_matches = re.findall(r"(?:от\s*)?(\d[\d\s]{2,5})(?:[.,]\d{1,2})?\s*(?:usd|\$)", text_low)
 
@@ -279,9 +302,6 @@ def fetch_tours():
         ("Sunny-days", p + "sunny-days.by", p + "sunny-days.by/goryashchie-tury/egipet.html", "Египет", "🔥 Горящий тур"),
         ("Sunny-days", p + "sunny-days.by", p + "sunny-days.by/aviaturi/egipet.html", "Египет", "✈️ Авиатур"),
         ("Sunny-days", p + "sunny-days.by", p + "sunny-days.by/rannee-bronirovanie/egipet.html", "Египет", "📅 Раннее бронирование"),
-        ("Holiday.by", p + "www.holiday.by", p + "www.holiday.by/countries/Egypt/tours/iz-minska", "Египет", "✈️ Авиатур"),
-        ("Holiday.by", p + "www.holiday.by", p + "www.holiday.by/countries/Egypt/tours/lastminute", "Египет", "🔥 Горящий тур"),
-        ("Holiday.by", p + "www.holiday.by", p + "www.holiday.by/countries/Egypt/tours/v-otel-5-zvezd", "Египет", "✈️ Авиатур 5★"),
         ("Tury.by", p + "tury.by", p + "tury.by/tours/egipet/", "Египет", "✈️ Авиатур"),
         ("Tury.by", p + "tury.by", p + "tury.by/tours/egipet/tury-v-egipet-iz-minska/", "Египет", "✈️ Авиатур"),
         ("Turmarket", p + "www.turmarket.by", p + "www.turmarket.by/", "", "🏷 Витрина"),
@@ -329,13 +349,14 @@ def run_scan(manual=False):
         new_tours = [t for t in valid_tours if t["id"] not in history]
 
         if new_tours:
-            # Сортируем: сначала отели из Белого списка, затем по возрастанию цены
             new_tours.sort(key=lambda x: (not is_whitelisted(x["hotel"]), x["price"]))
             for tour in new_tours[:35]:
                 badge = "🚨 <b>ТОП! (Белый список)</b>\n" if is_whitelisted(tour["hotel"]) else ""
+                mb_info = get_minibar_info(tour["hotel"])
+                minibar = f"🍹 Мини-бар: <i>{mb_info}</i>\n" if mb_info else ""
                 one_room = tour.get("one_room", tour["price"] // 2)
                 msg = (
-                    f"{badge}"
+                    f"{badge}{minibar}"
                     f"🏨 <b>{tour['hotel']}</b> ({tour['resort']})\n"
                     f"📌 Тип: <b>{tour['tour_type']}</b>\n"
                     f"🌙 Ночей: <b>{tour['nights']} нч</b> | 🍽 <b>{tour['meal']}</b>\n"
@@ -386,11 +407,15 @@ def telegram_polling():
                     )
                 elif text == "🔄 Обновить список":
                     waiting_for_budget = False
-                    send_telegram("🔍 Сканирую 11 сайтов РБ и 10 Telegram-каналов...")
+                    send_telegram("🔍 Сканирую 10 сайтов РБ и 10 Telegram-каналов...")
                     threading.Thread(target=run_scan, args=(True,), daemon=True).start()
                 elif text == "💰 Задать бюджет":
                     waiting_for_budget = True
                     send_telegram(f"Текущий лимит: <b>{get_budget()} BYN</b>.\nОтправьте в чат новую сумму цифрами (например: 12500):")
+                elif text == "🧹 Очистить историю":
+                    waiting_for_budget = False
+                    save_json(HISTORY_FILE, [])
+                    send_telegram("🧹 <b>История просмотренных туров очищена!</b>\nНажмите <b>🔄 Обновить список</b>, чтобы загрузить все актуальные туры заново.")
                 elif text.replace(" ", "").isdigit():
                     new_val = int(text.replace(" ", ""))
                     if 3000 <= new_val <= 100000:
