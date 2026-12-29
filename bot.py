@@ -1,18 +1,25 @@
 import json
 import os
 import re
+import time
+from urllib.parse import urljoin
 import requests
 from bs4 import BeautifulSoup
-from urllib.parse import urljoin
 
 BOT_TOKEN = os.environ["BOT_TOKEN"].strip()
 CHAT_ID = os.environ["CHAT_ID"].strip()
 EVENT_NAME = os.environ.get("GITHUB_EVENT_NAME", "")
 
-MAX_PRICE_PER_ROOM_BYN = 6500  # Лимит: 13 000 BYN за 2 номера (4 чел.)
-MIN_NIGHTS = 7                 # Минимум ночей (можно поставить 8 или 9)
-ONLY_ALL_INCLUSIVE = True      # Отсекать туры с питанием только завтрак/ужин (HB/BB)
 HISTORY_FILE = "history.json"
+CONFIG_FILE = "config.json"
+
+DEFAULT_CONFIG = {
+    "max_total_byn": 12000,   # Бюджет на 4 взрослых (2 номера)
+    "min_nights": 7,          # Минимум ночей
+    "only_ai": True,          # Только Всё включено (AI)
+    "last_update_id": 0,
+    "last_scan_ts": 0,
+}
 
 TARGET_HOTELS = {
     "Jaz Fanara": ("Jaz Fanara Resort 4*+ (Рас-Ум-эль-Сид)", True),
@@ -40,23 +47,42 @@ SOURCES = [
 ]
 
 
-def load_history():
-    if os.path.exists(HISTORY_FILE):
+def load_json(path, default):
+    if os.path.exists(path):
         try:
-            with open(HISTORY_FILE, "r", encoding="utf-8") as f:
-                return json.load(f)
+            with open(path, "r", encoding="utf-8") as f:
+                data = json.load(f)
+                if isinstance(default, dict):
+                    merged = default.copy()
+                    merged.update(data)
+                    return merged
+                return data
         except Exception:
-            return {}
-    return {}
+            pass
+    return default.copy() if isinstance(default, dict) else default
 
 
-def save_history(data):
-    with open(HISTORY_FILE, "w", encoding="utf-8") as f:
+def save_json(path, data):
+    with open(path, "w", encoding="utf-8") as f:
         json.dump(data, f, ensure_ascii=False, indent=2)
 
 
-def send_telegram(text):
+def get_menu_keyboard(cfg):
+    ai_label = "🍽 Питание: Только AI" if cfg["only_ai"] else "🍽 Питание: Любое (AI/HB)"
+    return {
+        "keyboard": [
+            [{"text": "🔍 Проверить туры сейчас"}, {"text": "⚙️ Текущие фильтры"}],
+            [{"text": "💰 Лимит 11 000"}, {"text": "💰 Лимит 12 000"}, {"text": "💰 Лимит 13 000"}],
+            [{"text": "🌙 От 7 ночей"}, {"text": "🌙 От 9 ночей"}, {"text": ai_label}],
+            [{"text": "🏨 Белый список отелей"}],
+        ],
+        "resize_keyboard": True,
+    }
+
+
+def send_telegram(text, cfg):
     tg_url = "https://api." + "telegram.org/bot" + BOT_TOKEN + "/sendMessage"
+    keyboard = get_menu_keyboard(cfg)
     for i in range(0, len(text), 4000):
         requests.post(
             tg_url,
@@ -65,22 +91,99 @@ def send_telegram(text):
                 "text": text[i : i + 4000],
                 "parse_mode": "HTML",
                 "disable_web_page_preview": True,
+                "reply_markup": keyboard,
             },
             timeout=15,
         )
 
+def process_telegram_commands(cfg):
+    tg_url = "https://api." + "telegram.org/bot" + BOT_TOKEN + "/getUpdates"
+    params = {"offset": cfg["last_update_id"] + 1, "timeout": 5}
+    force_scan = False
+    reply_messages = []
 
-def check_belarus_tours():
+    try:
+        resp = requests.get(tg_url, params=params, timeout=15).json()
+        updates = resp.get("result", [])
+        for upd in updates:
+            cfg["last_update_id"] = max(cfg["last_update_id"], upd["update_id"])
+            msg = upd.get("message", {})
+            if str(msg.get("chat", {}).get("id")) != CHAT_ID:
+                continue
+
+            text = msg.get("text", "").strip()
+            if not text:
+                continue
+
+            if text.isdigit() and 5000 <= int(text) <= 30000:
+                cfg["max_total_byn"] = int(text)
+                reply_messages.append(
+                    f"✅ Установлен бюджет: <b>{cfg['max_total_byn']} BYN</b> (до {cfg['max_total_byn']//2} BYN/номер)."
+                )
+                force_scan = True
+            elif "Лимит 11 000" in text:
+                cfg["max_total_byn"] = 11000
+                reply_messages.append("✅ Лимит изменен на <b>11 000 BYN</b> (до 5 500 BYN/номер).")
+                force_scan = True
+            elif "Лимит 12 000" in text:
+                cfg["max_total_byn"] = 12000
+                reply_messages.append("✅ Лимит изменен на <b>12 000 BYN</b> (до 6 000 BYN/номер).")
+                force_scan = True
+            elif "Лимит 13 000" in text:
+                cfg["max_total_byn"] = 13000
+                reply_messages.append("✅ Лимит изменен на <b>13 000 BYN</b> (до 6 500 BYN/номер).")
+                force_scan = True
+            elif "От 7 ночей" in text:
+                cfg["min_nights"] = 7
+                reply_messages.append("✅ Длительность: <b>от 7 ночей</b>.")
+                force_scan = True
+            elif "От 9 ночей" in text:
+                cfg["min_nights"] = 9
+                reply_messages.append("✅ Длительность: <b>от 9 ночей</b>.")
+                force_scan = True
+            elif "Питание:" in text:
+                cfg["only_ai"] = not cfg["only_ai"]
+                mode = "Только AI (Всё включено)" if cfg["only_ai"] else "Любое (AI и HB)"
+                reply_messages.append(f"✅ Питание изменено: <b>{mode}</b>.")
+                force_scan = True
+            elif "Проверить туры" in text or text == "/start":
+                force_scan = True
+            elif "Текущие фильтры" in text:
+                ai_txt = "Только AI" if cfg["only_ai"] else "AI и HB"
+                reply_messages.append(
+                    f"⚙️ <b>Активные настройки поиска:</b>\n"
+                    f"• Бюджет на 4 чел. (2 номера): <b>до {cfg['max_total_byn']} BYN</b>\n"
+                    f"• Макс. цена за 1 номер: <b>до {cfg['max_total_byn']//2} BYN</b>\n"
+                    f"• Длительность: <b>от {cfg['min_nights']} ночей</b>\n"
+                    f"• Питание: <b>{ai_txt}</b>\n\n"
+                    f"💡 <i>Можете просто отправить числом любую сумму (например, 11500).</i>"
+                )
+            elif "Белый список отелей" in text:
+                unique_hotels = sorted(set(v[0] for v in TARGET_HOTELS.values()))
+                reply_messages.append(
+                    "🏨 <b>Отслеживаемые отели:</b>\n\n"
+                    + "\n".join(f"• {h}" for h in unique_hotels)
+                )
+
+    except Exception as e:
+        print("Ошибка чтения команд Telegram:", e)
+
+    for m in reply_messages:
+        send_telegram(m, cfg)
+
+    return force_scan
+
+
+def scan_tours(cfg, history, is_manual_request):
     headers = {
-        "User-Agent": (
-            "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X)"
-            " AppleWebKit/605.1.15"
-        )
+        "User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15"
     }
+    max_room_price = cfg["max_total_byn"] // 2
+    min_nights = cfg["min_nights"]
+    only_ai = cfg["only_ai"]
 
-    history = load_history()
-    new_or_cheaper_deals = []
-    all_current_deals = []
+    new_or_cheaper = []
+    all_matching = []
     seen_in_run = set()
 
     for source_name, site_url in SOURCES:
@@ -90,9 +193,7 @@ def check_belarus_tours():
                 continue
 
             soup = BeautifulSoup(resp.text, "html.parser")
-            blocks = soup.find_all(["div", "tr", "article", "li"])
-
-            for block in blocks:
+            for block in soup.find_all(["div", "tr", "article", "li"]):
                 block_text = " ".join(block.get_text(" ", strip=True).split())
                 if len(block_text) < 15 or len(block_text) > 450:
                     continue
@@ -107,43 +208,35 @@ def check_belarus_tours():
 
                 hotel_label, is_top_pick = matched_info
 
-                # Отсекаем полупансион (HB) и завтраки (BB), если включен фильтр AI
-                if ONLY_ALL_INCLUSIVE and re.search(r"\b(?:hb|bb|ro|завтрак|полупансион)\b", lower_text):
+                if only_ai and re.search(r"\b(?:hb|bb|ro|завтрак|полупансион)\b", lower_text):
                     if not re.search(r"\b(?:ai|uai|все включено|всё включено)\b", lower_text):
                         continue
 
-                # Проверяем количество ночей
                 nights_match = re.search(r"(\d{1,2})\s*ноч", lower_text)
                 nights_num = int(nights_match.group(1)) if nights_match else 0
-                if nights_num and nights_num < MIN_NIGHTS:
+                if nights_num and nights_num < min_nights:
                     continue
 
-                # Ищем цену
-                price_match = re.search(
-                    r"(\d[\d\s]{2,5})\s*(?:BYN|руб|р\.)", block_text, re.IGNORECASE
-                )
+                price_match = re.search(r"(\d[\d\s]{2,5})\s*(?:BYN|руб|р\.)", block_text, re.IGNORECASE)
                 if not price_match:
                     continue
 
                 raw_price = int(re.sub(r"\s+", "", price_match.group(1)))
-                if not (2200 <= raw_price <= MAX_PRICE_PER_ROOM_BYN):
+                if not (2200 <= raw_price <= max_room_price):
                     continue
 
                 is_per_person = bool(re.search(r"(?:за\s*чел|/чел|на\s*человека)", lower_text))
                 room_price = raw_price * 2 if is_per_person else raw_price
-                if room_price > MAX_PRICE_PER_ROOM_BYN:
+                if room_price > max_room_price:
                     continue
 
                 total_4_pax = room_price * 2
-
-                # Ищем дату вылета (например 14.01 или 20 января)
                 date_match = re.search(
                     r"(\d{1,2}\.\d{2}(?:\.\d{2,4})?|\d{1,2}\s+(?:янв|фев|мар|апр|мая|июн)[а-я]*)",
                     lower_text,
                 )
-                date_str = date_match.group(1) if date_match else "уточнить на сайте"
+                date_str = date_match.group(1) if date_match else "на сайте"
 
-                # Ищем прямую ссылку на карточку отеля внутри блока
                 link_tag = block.find("a", href=True)
                 direct_url = urljoin(site_url, link_tag["href"]) if link_tag else site_url
 
@@ -152,48 +245,67 @@ def check_belarus_tours():
                     continue
                 seen_in_run.add(deal_id)
 
-                badge = "🚨 <b>ТОП-ОТЕЛЬ!</b> " if is_top_pick else ""
-                nights_txt = f"{nights_num} нч" if nights_num else "от 7 нч"
+                badge = "🚨 <b>ТОП!</b> " if is_top_pick else ""
+                nights_txt = f"{nights_num} нч" if nights_num else f"от {min_nights} нч"
 
                 card = (
                     f"{badge}🏨 <b>{hotel_label}</b>\n"
-                    f"📅 Вылет: <b>{date_str}</b> | 🌙 <b>{nights_txt}</b> | 🍽 AI\n"
-                    f"💰 1 номер: <b>{room_price} BYN</b> | 4 чел (2 номера): <b>{total_4_pax} BYN</b>\n"
+                    f"📅 Вылет: <b>{date_str}</b> | 🌙 <b>{nights_txt}</b>\n"
+                    f"💰 1 номер: <b>{room_price} BYN</b> | 4 чел: <b>{total_4_pax} BYN</b>\n"
                     f"🔗 <a href='{direct_url}'>Открыть тур ({source_name})</a>"
                 )
 
-                all_current_deals.append((total_4_pax, card))
+                all_matching.append((total_4_pax, card))
 
-                # Проверяем, новый ли это тур или цена упала минимум на 100 BYN
                 old_price = history.get(deal_id)
                 if old_price is None or room_price <= old_price - 100:
-                    diff_note = f" (📉 подешевел на {(old_price - room_price) * 2} BYN!)" if old_price else ""
-                    new_or_cheaper_deals.append((total_4_pax, card + diff_note))
+                    diff_note = f" (📉 -{(old_price - room_price) * 2} BYN!)" if old_price else ""
+                    new_or_cheaper.append((total_4_pax, card + diff_note))
                     history[deal_id] = room_price
 
         except Exception as e:
             print(f"Ошибка {source_name}: {e}")
 
-    save_history(history)
+    new_or_cheaper.sort(key=lambda x: x[0])
+    all_matching.sort(key=lambda x: x[0])
 
-    new_or_cheaper_deals.sort(key=lambda x: x[0])
-    all_current_deals.sort(key=lambda x: x[0])
-
-    if new_or_cheaper_deals:
-        items = [x[1] for x in new_or_cheaper_deals[:10]]
+    if new_or_cheaper:
+        items = [x[1] for x in new_or_cheaper[:10]]
         send_telegram(
-            "🔥 <b>Новые или подешевевшие туры из Минска (до 13 000 BYN на 4 чел.):</b>\n\n"
-            + "\n\n".join(items)
+            f"🔥 <b>Новые туры в бюджет до {cfg['max_total_byn']} BYN (за 2 номера):</b>\n\n"
+            + "\n\n".join(items),
+            cfg,
         )
-    elif EVENT_NAME == "workflow_dispatch":
-        # Если запустили вручную — покажем текущую сводку даже без новых изменений
-        items = [x[1] for x in all_current_deals[:10]]
+    elif is_manual_request:
+        items = [x[1] for x in all_matching[:10]]
         if items:
             send_telegram(
-                "📊 <b>Актуальная сводка (новых снижений цены за 3 часа не было):</b>\n\n"
-                + "\n\n".join(items)
+                f"📊 <b>Актуальные предложения до {cfg['max_total_byn']} BYN (от {min_nights} нч):</b>\n\n"
+                + "\n\n".join(items),
+                cfg,
+            )
+        else:
+            send_telegram(
+                f"🤷‍♂️ Под ваши фильтры (до <b>{cfg['max_total_byn']} BYN</b>, от <b>{min_nights} нч</b>) подходящих туров сейчас нет.",
+                cfg,
             )
 
 
+def main():
+    cfg = load_json(CONFIG_FILE, DEFAULT_CONFIG)
+    history = load_json(HISTORY_FILE, {})
+
+    force_scan = process_telegram_commands(cfg)
+    now = int(time.time())
+    three_hours_passed = (now - cfg.get("last_scan_ts", 0)) >= 10800
+
+    if EVENT_NAME in ("push", "workflow_dispatch") or force_scan or three_hours_passed:
+        scan_tours(cfg, history, is_manual_request=(EVENT_NAME in ("push", "workflow_dispatch") or force_scan))
+        cfg["last_scan_ts"] = now
+
+    save_json(CONFIG_FILE, cfg)
+    save_json(HISTORY_FILE, history)
+
+
 if __name__ == "__main__":
-    check_belarus_tours()
+    main()
