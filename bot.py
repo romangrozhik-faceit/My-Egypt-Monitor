@@ -3,21 +3,21 @@ import os
 import re
 import threading
 import time
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from urllib.parse import urljoin
 import requests
 from bs4 import BeautifulSoup
 
-# ВПИШИ СВОИ ДАННЫЕ СЮДА
-BOT_TOKEN = "ТВОЙ_ТОКЕН_ОТ_BOTFATHER"
-CHAT_ID = "ТВОЙ_CHAT_ID"
+BOT_TOKEN = os.environ["BOT_TOKEN"].strip()
+CHAT_ID = os.environ["CHAT_ID"].strip()
 
 HISTORY_FILE = "history.json"
 CONFIG_FILE = "config.json"
 
 DEFAULT_CONFIG = {
-    "max_total_byn": 12000,   # Бюджет на 4 взрослых (2 номера)
-    "min_nights": 7,          # Минимум ночей
-    "only_ai": True,          # Только Всё включено (AI)
+    "max_total_byn": 12000,
+    "min_nights": 7,
+    "only_ai": True,
     "last_update_id": 0,
     "last_scan_ts": 0,
 }
@@ -59,6 +59,22 @@ file_lock = threading.Lock()
 is_scanning = False
 
 
+class HealthHandler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(b"OK")
+
+    def log_message(self, format, *args):
+        pass
+
+
+def start_web_server():
+    port = int(os.environ.get("PORT", 10000))
+    server = HTTPServer(("0.0.0.0", port), HealthHandler)
+    server.serve_forever()
+
+
 def load_json(path, default):
     with file_lock:
         if os.path.exists(path):
@@ -95,7 +111,7 @@ def get_menu_keyboard(cfg):
 
 
 def send_telegram(text, cfg):
-    tg_url = f"https://telegram.org{BOT_TOKEN}/sendMessage"
+    tg_url = "https://api." + "telegram.org/bot" + BOT_TOKEN + "/sendMessage"
     keyboard = get_menu_keyboard(cfg)
     for i in range(0, len(text), 4000):
         try:
@@ -333,19 +349,20 @@ def auto_scan_worker():
     while True:
         cfg = load_json(CONFIG_FILE, DEFAULT_CONFIG)
         now = int(time.time())
-        if (now - cfg.get("last_scan_ts", 0)) >= 10800:  # Раз в 3 часа
+        if (now - cfg.get("last_scan_ts", 0)) >= 10800:
             scan_tours(is_manual_request=False)
         time.sleep(60)
 
 
 def main():
-    tg_url = f"https://telegram.org{BOT_TOKEN}/getUpdates"
+    tg_url = "https://api." + "telegram.org/bot" + BOT_TOKEN + "/getUpdates"
     cfg = load_json(CONFIG_FILE, DEFAULT_CONFIG)
     offset = cfg.get("last_update_id", 0) + 1
 
+    threading.Thread(target=start_web_server, daemon=True).start()
     threading.Thread(target=auto_scan_worker, daemon=True).start()
 
-    print("Бот запущен 24/7 и готов к мгновенным ответам!")
+    print("Бот запущен 24/7 на Render и готов к мгновенным ответам!")
     while True:
         try:
             resp = requests.get(
