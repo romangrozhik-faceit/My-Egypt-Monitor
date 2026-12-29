@@ -3,11 +3,11 @@ import re
 import requests
 from bs4 import BeautifulSoup
 
-BOT_TOKEN = os.environ["BOT_TOKEN"]
-CHAT_ID = os.environ["CHAT_ID"]
-IS_MANUAL = os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch"
+BOT_TOKEN = os.environ["BOT_TOKEN"].strip()
+CHAT_ID = os.environ["CHAT_ID"].strip()
+EVENT_NAME = os.environ.get("GITHUB_EVENT_NAME", "")
 
-MAX_PRICE_PER_ROOM_BYN = 6500  # Лимит на 1 номер (2 номера <= 13 000 BYN)
+MAX_PRICE_PER_ROOM_BYN = 6500
 TARGET_HOTELS = [
     "jaz fanara",
     "movenpick",
@@ -19,9 +19,9 @@ TARGET_HOTELS = [
 
 
 def send_telegram(text):
-    url = f"https://telegram.org{BOT_TOKEN}/sendMessage"
-    requests.post(
-        url,
+    tg_url = "https://api." + "telegram.org/bot" + BOT_TOKEN + "/sendMessage"
+    r = requests.post(
+        tg_url,
         json={
             "chat_id": CHAT_ID,
             "text": text,
@@ -30,11 +30,15 @@ def send_telegram(text):
         },
         timeout=15,
     )
+    print("Telegram response:", r.status_code, r.text)
 
 
 def check_belarus_tours():
     headers = {
-        "User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15"
+        "User-Agent": (
+            "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X)"
+            " AppleWebKit/605.1.15"
+        )
     }
     urls = [
         "https://sunny-days.by",
@@ -50,9 +54,7 @@ def check_belarus_tours():
                 continue
 
             soup = BeautifulSoup(resp.text, "html.parser")
-            text_blocks = soup.find_all(["div", "tr", "article", "li"])
-
-            for block in text_blocks:
+            for block in soup.find_all(["div", "tr", "article", "li"]):
                 block_text = " ".join(block.get_text(" ", strip=True).split())
                 if len(block_text) < 20 or len(block_text) > 400:
                     continue
@@ -70,28 +72,26 @@ def check_belarus_tours():
                 if price_match:
                     raw_price = int(re.sub(r"\s+", "", price_match.group(1)))
                     if 2500 <= raw_price <= MAX_PRICE_PER_ROOM_BYN:
-                        total_4_pax = raw_price * 2
                         deal_str = (
                             f"🏨 <b>{matched_hotel.upper()}</b>\n"
-                            f"💰 1 номер: <b>{raw_price} BYN</b> | 4 чел (2 номера): <b>{total_4_pax} BYN</b>\n"
-                            f"📄 Детали: {block_text[:150]}...\n"
-                            f"🔗 <a href='{site_url}'>Открыть витрину</a>"
+                            f"💰 1 номер: <b>{raw_price} BYN</b> | 4 чел: <b>{raw_price * 2} BYN</b>\n"
+                            f"📄 {block_text[:150]}...\n"
+                            f"🔗 <a href='{site_url}'>Открыть сайт</a>"
                         )
                         if deal_str not in found_deals:
                             found_deals.append(deal_str)
         except Exception as e:
-            print(f"Ошибка при проверке {site_url}: {e}")
+            print(f"Ошибка {site_url}: {e}")
 
     if found_deals:
         unique_deals = list(dict.fromkeys(found_deals))[:8]
-        message = (
-            "🔥 <b>Найдены предложения по вашим отелям (до 13 000 BYN на 4 чел.):</b>\n\n"
+        send_telegram(
+            "🔥 <b>Найдены туры до 13 000 BYN на 4 чел.:</b>\n\n"
             + "\n\n".join(unique_deals)
         )
-        send_telegram(message)
-    elif IS_MANUAL:
+    elif EVENT_NAME in ("push", "workflow_dispatch"):
         send_telegram(
-            "✅ Бот работает! Проверка выполнена, но предложений по вашим отелям дешевле 13 000 BYN за 4 чел. на витринах сейчас нет. Продолжаю мониторить каждые 3 часа."
+            "✅ Связь работает! Проверка выполнена, но предложений по вашим отелям дешевле 13 000 BYN за 4 чел. на витринах сейчас нет. Бот проверяет базу каждые 3 часа."
         )
 
 
