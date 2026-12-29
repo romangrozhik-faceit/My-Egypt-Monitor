@@ -20,6 +20,7 @@ HISTORY_FILE = "history.json"
 
 # ================= ЖЕСТКИЕ КРИТЕРИИ ФИЛЬТРАЦИИ =================
 DEFAULT_BUDGET = 12000          # Бюджет по умолчанию (BYN на 4 взр / 2 номера)
+MIN_TOTAL_PRICE = 5000          # Защита от мусорных цифр (минимум 2500 BYN за 1 номер)
 MIN_NIGHTS = 7                  # Строго от 7 ночей
 MIN_STARS = 4                   # Строго от 4 звезд и выше
 VALID_MEALS = ["AI", "UAI", "UAL", "ALL", "ВСЕ ВКЛЮЧЕНО", "ВСЁ ВКЛЮЧЕНО", "УЛЬТРА"]
@@ -27,20 +28,17 @@ TARGET_RESORTS = ["шарм", "sharm", "хургад", "hurghada", "макади
 
 # Белый список (25 проверенных отелей Шарма и Хургады для маркировки)
 WHITELIST_KEYWORDS = [
-    # Шарм-эль-Шейх
     "jaz fanara", "movenpick", "mövenpick", "novotel sharm",
     "renaissance sharm", "reef oasis blue bay", "sentido reef oasis",
     "sunrise diamond", "sunrise arabian", "sunrise remal",
     "white hills", "monte carlo sharm", "grand rotana",
     "iberotel palace", "seti sharm", "gafy resort",
-    # Хургада, Макади, Сахл-Хашиш
     "sunrise crystal bay", "steigenberger aldau", "steigenberger pure",
     "rixos premium magawish", "pickalbatros white beach", "albatros white beach",
     "pickalbatros citadel", "albatros citadel", "desert rose",
     "sunrise royal makadi", "jaz makadina", "meraki resort"
 ]
 
-# Клавиатура (только 2 кнопки)
 MAIN_KEYBOARD = {
     "keyboard": [
         [{"text": "🔄 Обновить список"}, {"text": "💰 Задать бюджет"}]
@@ -76,7 +74,6 @@ def set_budget(new_price):
 
 def send_telegram(text, reply_markup=MAIN_KEYBOARD):
     if not BOT_TOKEN or not CHAT_ID:
-        print("ВНИМАНИЕ: Не заданы BOT_TOKEN или CHAT_ID!")
         return
     url = f"{TG_API_BASE}{BOT_TOKEN}/sendMessage"
     payload = {
@@ -88,11 +85,9 @@ def send_telegram(text, reply_markup=MAIN_KEYBOARD):
     if reply_markup:
         payload["reply_markup"] = reply_markup
     try:
-        r = requests.post(url, json=payload, timeout=15)
-        if r.status_code != 200:
-            print(f"Ошибка Telegram API ({r.status_code}): {r.text}")
+        requests.post(url, json=payload, timeout=15)
     except Exception as e:
-        print(f"Ошибка сети при отправке в Telegram: {e}")
+        print(f"Ошибка сети Telegram: {e}")
 
 # ================= ПРОВЕРКА КРИТЕРИЕВ ТУРА =================
 def is_whitelisted(hotel_name):
@@ -111,7 +106,7 @@ def extract_stars(hotel_name, raw_stars=None):
     return 0
 
 def check_tour_valid(tour, max_budget):
-    if tour["price"] <= 0 or tour["price"] > max_budget:
+    if tour["price"] < MIN_TOTAL_PRICE or tour["price"] > max_budget:
         return False
     if tour["nights"] < MIN_NIGHTS:
         return False
@@ -125,13 +120,15 @@ def check_tour_valid(tour, max_budget):
     if not any(r in location_low for r in TARGET_RESORTS):
         return False
     return True
-    
-# ================= ПАРСИНГ ИСТОЧНИКОВ =================
-def parse_line_or_card(text, link, source_name, resort_hint=""):
+    # ================= ПАРСИНГ ИСТОЧНИКОВ =================
+def parse_line_or_card(text, link, source_name, resort_hint="", allow_default_ai=False):
     text_clean = re.sub(r"\s+", " ", text).strip()
     text_low = text_clean.lower()
 
     if any(city in text_low for city in ["из москвы", "вылет из мск", "из спб", "из питера"]):
+        return None
+
+    if re.search(r"\b(?:bb|hb|fb|ro|завтрак|полупансион)\b", text_low):
         return None
 
     byn_match = re.search(r"(\d[\d\s]{2,6})\s*(?:byn|бел\.?\s*руб|р\.|руб)", text_low)
@@ -144,10 +141,13 @@ def parse_line_or_card(text, link, source_name, resort_hint=""):
     else:
         return None
 
+    if raw_price < 2200:
+        return None
+
     if any(k in text_low for k in ["за 1 чел", "за человека", "1/2 dbl", "на человека", "/чел"]):
         total_price = raw_price * 4
         one_room_price = raw_price * 2
-    elif raw_price < 7500:
+    elif raw_price < 7500 or "на двоих" in text_low:
         one_room_price = raw_price
         total_price = raw_price * 2
     else:
@@ -157,15 +157,16 @@ def parse_line_or_card(text, link, source_name, resort_hint=""):
     nights_match = re.search(r"(\d{1,2})\s*(?:ноч|нч)", text_low)
     nights = int(nights_match.group(1)) if nights_match else 7
 
-    hotel_match = re.search(r"([A-Za-z0-9&\-\s\'\.]{3,48}?\s*[45]\s*(?:\*|★|зв)\+?)", text_clean)
+    hotel_match = re.search(r"([A-Za-z0-9&\-\(\)\s\'\.]{3,55}?\s*[45]\s*(?:\*|★|зв)\+?)", text_clean)
     if hotel_match:
-        hotel_name = hotel_match.group(1).strip(" -–—•|🏨✨🔥")
+        hotel_name = hotel_match.group(1).strip(" -–—•|🏨✨🔥,")
+        hotel_name = re.sub(r"^(?:египет|шарм-эль-шейх|хургада)[,\s\-]+", "", hotel_name, flags=re.I)
         stars_m = re.search(r"([45])", hotel_name)
         stars = int(stars_m.group(1)) if stars_m else 4
     else:
         stars_m = re.search(r"([45])\s*(?:\*|★|зв)", text_clean)
         stars = int(stars_m.group(1)) if stars_m else (5 if is_whitelisted(text_clean) else 0)
-        hotel_name = re.split(r"(?:вылет|цена|от\s*\d|\d+\s*ноч|\d+\s*нч|—|-)", text_clean, flags=re.I)[0][:60].strip(" -–—•|🏨✨🔥")
+        hotel_name = re.split(r"(?:вылет|цена|от\s*\d|\d+\s*ноч|\d+\s*нч|горящий тур)", text_clean, flags=re.I)[0][:60].strip(" -–—•|🏨✨🔥,")
 
     if len(hotel_name) < 4:
         return None
@@ -174,13 +175,15 @@ def parse_line_or_card(text, link, source_name, resort_hint=""):
         meal = "UAI (Ультра)"
     elif any(x in text_low for x in ["ai", "all", "всё включено", "все включено"]):
         meal = "AI"
+    elif allow_default_ai:
+        meal = "AI (уточнить на сайте)"
     else:
         meal = ""
 
     combined_loc = (resort_hint + " " + text_low)
-    if any(x in combined_loc for x in ["хургад", "hurghada", "макади", "makadi", "сахл", "sahl", "эль гуна", "сома бей"]):
+    if any(x in combined_loc for x in ["хургад", "hurghada", "макади", "makadi", "сахл", "sahl", "эль гуна", "сома бей", "desert rose", "albatros palace", "citadel", "crystal bay"]):
         resort = "Хургада"
-    elif any(x in combined_loc for x in ["шарм", "sharm", "наама", "рас-ум", "шаркс", "набк", "хадаба", "эль-паша"]):
+    elif any(x in combined_loc for x in ["шарм", "sharm", "наама", "рас-ум", "шаркс", "набк", "хадаба", "эль-паша", "charmillion", "domina", "cyrene", "continental plaza"]):
         resort = "Шарм-эль-Шейх"
     else:
         resort = resort_hint
@@ -194,82 +197,10 @@ def parse_line_or_card(text, link, source_name, resort_hint=""):
         "meal": meal,
         "price": total_price,
         "one_room": one_room_price,
-        "date": "на сайте",
+        "date": "на сайте / в посте",
         "source": source_name,
         "link": link
     }
-
-def fetch_tourvisor_hot():
-    found = []
-    headers = {
-        "User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X)",
-        "Referer": "https://" + "sunny-days.by/"
-    }
-    tv_url = "https://" + "tourvisor.ru" + "/xml/hottours.php"
-    params = {
-        "format": "json",
-        "items": 60,
-        "city": 10,
-        "country": 1,
-        "stars": 4,
-        "meal": 7,
-        "currency": 3
-    }
-    meal_map = {
-        "7": "AI", "8": "UAI (Ультра)", "9": "UAI (Ультра)",
-        "AI": "AI", "UAI": "UAI (Ультра)", "UAL": "UAI (Ультра)", "ALL": "AI"
-    }
-    try:
-        resp = requests.get(tv_url, params=params, headers=headers, timeout=15)
-        if resp.status_code != 200:
-            return found
-        data = resp.json()
-        hot_list = data.get("hottours", {}).get("tour", [])
-        if isinstance(hot_list, dict):
-            hot_list = [hot_list]
-
-        for item in hot_list:
-            hotel = item.get("hotelname", "").strip()
-            stars = int(item.get("hotelstars", 0) or 0)
-            region = item.get("hotelregionname", "").strip()
-            nights = int(item.get("nights", 0) or 0)
-            raw_meal = str(item.get("meal", "")).upper()
-            meal = meal_map.get(raw_meal, raw_meal)
-            fly_date = item.get("flydate", "на сайте")
-
-            price_per_person = int(float(item.get("price", 0) or 0))
-            if price_per_person <= 0:
-                continue
-            one_room = price_per_person * 2
-            total_price = price_per_person * 4
-
-            full_hotel_title = f"{hotel} {stars}*" if str(stars) not in hotel else hotel
-            resort_label = f"{region}" if region else "Египет"
-
-            check_region = (region + " " + hotel).lower()
-            if any(x in check_region for x in ["хургад", "макади", "сахл", "эль гуна", "сома"]):
-                resort_type = "Хургада"
-            else:
-                resort_type = "Шарм-эль-Шейх"
-
-            tour_link = "https://" + "sunny-days.by/goryashchie-tury/"
-            found.append({
-                "id": f"TV_{hotel}_{total_price}_{nights}_{fly_date}",
-                "hotel": full_hotel_title,
-                "resort": f"{resort_type} / {resort_label}" if resort_label.lower() not in resort_type.lower() else resort_type,
-                "nights": nights,
-                "stars": stars,
-                "meal": meal,
-                "price": total_price,
-                "one_room": one_room,
-                "date": fly_date,
-                "source": "Sunny-days / Tourvisor",
-                "link": tour_link
-            })
-    except Exception as e:
-        print(f"Ошибка Tourvisor API: {e}")
-    return found
-    
 def scrape_web_page(item):
     source_name, base_url, page_url, r_hint = item
     found = []
@@ -281,14 +212,14 @@ def scrape_web_page(item):
         soup = BeautifulSoup(resp.text, "html.parser")
         for block in soup.find_all(["div", "article", "li", "tr"]):
             txt = block.get_text(" ", strip=True)
-            if 35 < len(txt) < 550 and re.search(r"\d[\d\s]{2,6}\s*(?:byn|бел\.?\s*руб|руб|р\.|\$|usd)", txt, re.I):
+            if 30 < len(txt) < 550 and re.search(r"\d[\d\s]{3,6}\s*(?:byn|бел\.?\s*руб|руб|р\.|\$|usd)", txt, re.I):
                 a_tag = block.find("a", href=True)
                 link = a_tag["href"] if a_tag else page_url
                 if link.startswith("/"):
                     link = base_url + link
                 elif not link.startswith("http"):
                     link = page_url
-                parsed = parse_line_or_card(txt, link, source_name, r_hint)
+                parsed = parse_line_or_card(txt, link, source_name, r_hint, allow_default_ai=True)
                 if parsed:
                     found.append(parsed)
     except Exception as e:
@@ -337,13 +268,13 @@ def scrape_tg_channel(item):
                             enriched += " UAI"
                         elif "всё включено" in full_low or "все включено" in full_low or " ai" in full_low:
                             enriched += " AI"
-                    parsed = parse_line_or_card(enriched, direct_link, source_name, post_resort)
+                    parsed = parse_line_or_card(enriched, direct_link, source_name, post_resort, allow_default_ai=False)
                     if parsed:
                         found.append(parsed)
                         found_in_lines += 1
 
             if found_in_lines == 0:
-                parsed = parse_line_or_card(full_text, direct_link, source_name, post_resort)
+                parsed = parse_line_or_card(full_text, direct_link, source_name, post_resort, allow_default_ai=False)
                 if parsed:
                     found.append(parsed)
     except Exception as e:
@@ -353,14 +284,24 @@ def scrape_tg_channel(item):
 def fetch_tours():
     p = "https://"
     web_sources = [
+        ("Sunny-days", p + "sunny-days.by", p + "sunny-days.by/", ""),
         ("Sunny-days", p + "sunny-days.by", p + "sunny-days.by/goryashchie-tury/", ""),
-        ("Holiday.by", p + "www.holiday.by", p + "www.holiday.by/tours/otdyh-v-egipte-vse-vklucheno-iz-minska-goryashie", ""),
+        ("Sunny-days", p + "sunny-days.by", p + "sunny-days.by/tury-v-egipet/", ""),
+        ("Sunny-days", p + "sunny-days.by", p + "sunny-days.by/aviaturi/egipet.html", ""),
+        ("Sunny-days", p + "sunny-days.by", p + "sunny-days.by/rannee-bronirovanie/egipet.html", ""),
+        ("Turmarket", p + "turmarket.by", p + "turmarket.by/", ""),
         ("Turmarket", p + "turmarket.by", p + "turmarket.by/tury/egipet/", ""),
+        ("Holiday.by", p + "www.holiday.by", p + "www.holiday.by/tours/otdyh-v-egipte-vse-vklucheno-iz-minska-goryashie", ""),
+        ("Holiday.by", p + "www.holiday.by", p + "www.holiday.by/tours/egypt", ""),
         ("Softtour", p + "softtour.by", p + "softtour.by/tury-v-egipet/", ""),
         ("Tury.by", p + "tury.by", p + "tury.by/tours/egypt", ""),
         ("Belturizm", p + "belturizm.by", p + "belturizm.by/tury-v-egipet/", ""),
         ("Podbortura", p + "podbortura.by", p + "podbortura.by/egipet/", ""),
-        ("Интерсити", p + "intercity.by", p + "intercity.by/countries/egipet/", "")
+        ("Интерсити", p + "intercity.by", p + "intercity.by/countries/egipet/", ""),
+        ("Ростинг", p + "rosting.by", p + "rosting.by/countries/egypt/", ""),
+        ("TravelHouse", p + "th.by", p + "th.by/tours/egypt/", ""),
+        ("Alltour", p + "alltour.by", p + "alltour.by/tury-v-egipet/", ""),
+        ("Travel.by", p + "travel.by", p + "travel.by/tours/egypt", "")
     ]
 
     tg_web = p + "t.me" + "/s/"
@@ -378,8 +319,6 @@ def fetch_tours():
     ]
 
     tours = []
-    tours.extend(fetch_tourvisor_hot())
-
     with ThreadPoolExecutor(max_workers=6) as executor:
         for res in executor.map(scrape_web_page, web_sources):
             tours.extend(res)
@@ -392,7 +331,6 @@ def fetch_tours():
         if key not in unique:
             unique[key] = t
     return list(unique.values())
-    
 # ================= ОСНОВНОЙ ЦИКЛ ПРОВЕРКИ =================
 def run_scan(manual=False):
     global is_scanning
@@ -471,7 +409,7 @@ def telegram_polling():
 
                 elif text == "🔄 Обновить список":
                     waiting_for_budget = False
-                    send_telegram("🔍 Сканирую 8 сайтов РБ и 10 Telegram-каналов...")
+                    send_telegram("🔍 Сканирую 11 сайтов РБ и 10 Telegram-каналов...")
                     threading.Thread(target=run_scan, args=(True,), daemon=True).start()
 
                 elif text == "💰 Задать бюджет":
