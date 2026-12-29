@@ -293,7 +293,7 @@ def fetch_tours():
         if key not in unique:
             unique[key] = t
     return list(unique.values())
-    # ================= ОСНОВНОЙ ЦИКЛ ПРОВЕРКИ =================
+# ================= ОСНОВНОЙ ЦИКЛ ПРОВЕРКИ =================
 def run_scan(manual=False):
     global is_scanning
     if is_scanning:
@@ -312,7 +312,7 @@ def run_scan(manual=False):
 
         if new_tours:
             for tour in new_tours:
-                               badge = "🚨 <b>ТОП! (Белый список)</b>\n" if is_whitelisted(tour["hotel"]) else ""
+                badge = "🚨 <b>ТОП! (Белый список)</b>\n" if is_whitelisted(tour["hotel"]) else ""
                 one_room = tour.get("one_room", tour["price"] // 2)
                 msg = (
                     f"{badge}"
