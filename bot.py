@@ -133,13 +133,126 @@ def check_tour_valid(tour, max_budget):
 
 
 # ================= ПАРСИНГ ИСТОЧНИКОВ =================
+def parse_card_data(text, link, source_name, resort_hint=""):
+    text_clean = re.sub(r"\s+", " ", text).strip()
+    text_low = text_clean.lower()
+
+    # Ищем цену в BYN
+    byn_match = re.search(r"(\d[\d\s]{2,6})\s*(?:byn|бел\.?\s*руб|р\.|руб)", text_low)
+    usd_match = re.search(r"(?:от\s*)?(\d[\d\s]{2,5})\s*(?:usd|\$)", text_low)
+
+    if byn_match:
+        raw_price = int(re.sub(r"\s+", "", byn_match.group(1)))
+    elif usd_match:
+        raw_price = int(int(re.sub(r"\s+", "", usd_match.group(1))) * 3.25)
+    else:
+        return None
+
+    # На витринах цена указана за 1 номер (2 взр). Считаем на 2 номера (4 взр)
+    if any(k in text_low for k in ["за 1 чел", "за человека", "1/2 dbl", "на человека"]):
+        total_price = raw_price * 4
+        one_room_price = raw_price * 2
+    elif raw_price < 7500:
+        one_room_price = raw_price
+        total_price = raw_price * 2
+    else:
+        total_price = raw_price
+        one_room_price = raw_price // 2
+
+    # Ищем количество ночей
+    nights_match = re.search(r"(\d{1,2})\s*(?:ноч|нч)", text_low)
+    nights = int(nights_match.group(1)) if nights_match else 7
+
+    # Ищем название отеля со звёздами (например, "Jaz Fanara Resort 4*+" или "Novotel Sharm 5*")
+    hotel_match = re.search(r"([A-Za-z0-9&\-\s\'\.]{3,45}?\s*[45]\s*\*\+?)", text_clean)
+    if hotel_match:
+        hotel_name = hotel_match.group(1).strip(" -–—•|")
+        stars_m = re.search(r"([45])", hotel_name)
+        stars = int(stars_m.group(1)) if stars_m else 4
+    else:
+        stars_m = re.search(r"([45])\s*\*", text_clean)
+        stars = int(stars_m.group(1)) if stars_m else 0
+        # Берём первую информативную строку до цены
+        hotel_name = re.split(r"(?:вылет|цена|от\s*\d|\d+\s*ноч)", text_clean, flags=re.I)[0][:60].strip()
+
+    # Тип питания
+    if any(x in text_low for x in ["uai", "ual", "ультра", "ultra"]):
+        meal = "UAI (Ультра)"
+    elif any(x in text_low for x in ["ai", "all", "всё включено", "все включено"]):
+        meal = "AI"
+    else:
+        meal = ""
+
+    # Курорт
+    combined_loc = (resort_hint + " " + text_low)
+    if any(x in combined_loc for x in ["хургад", "hurghada", "макади", "makadi", "сахл", "sahl"]):
+        resort = "Хургада"
+    elif any(x in combined_loc for x in ["шарм", "sharm", "наама", "рас-ум", "шаркс"]):
+        resort = "Шарм-эль-Шейх"
+    else:
+        resort = resort_hint
+
+    return {
+        "id": f"{source_name}_{hotel_name}_{total_price}_{nights}",
+        "hotel": hotel_name,
+        "resort": resort,
+        "nights": nights,
+        "stars": stars,
+        "meal": meal,
+        "price": total_price,
+        "one_room": one_room_price,
+        "date": "на сайте",
+        "source": source_name,
+        "link": link
+    }
+
 def fetch_tours():
     tours = []
     headers = {"User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X)"}
-    tg_web = "https://" + "t.me" + "/s/"
 
-    # Проверенные белорусские Telegram-каналы туроператоров и агентств
-    sources = [
+    # 1. Витрина горящих туров Sunny-days.by (Египет)
+    try:
+        sd_base = "https://" + "sunny-days.by"
+        sd_url = sd_base + "/goryashchie-tury/egipet.html"
+        resp = requests.get(sd_url, headers=headers, timeout=15)
+        if resp.status_code == 200:
+            soup = BeautifulSoup(resp.text, "html.parser")
+            for block in soup.find_all(["div", "article", "li"]):
+                txt = block.get_text(" ", strip=True)
+                if 40 < len(txt) < 450 and re.search(r"[45]\s*\*", txt) and re.search(r"\d{3,5}\s*byn", txt, re.I):
+                    a_tag = block.find("a", href=True)
+                    link = a_tag["href"] if a_tag else sd_url
+                    if link.startswith("/"):
+                        link = sd_base + link
+                    parsed = parse_card_data(txt, link, "Sunny-days")
+                    if parsed:
+                        tours.append(parsed)
+    except Exception as e:
+        print(f"Ошибка Sunny-days: {e}")
+
+    # 2. Витрина горящих туров Holiday.by (Египет из Минска, Всё включено)
+    try:
+        hb_base = "https://" + "www.holiday.by"
+        hb_url = hb_base + "/tours/otdyh-v-egipte-vse-vklucheno-iz-minska-goryashie"
+        resp = requests.get(hb_url, headers=headers, timeout=15)
+        if resp.status_code == 200:
+            soup = BeautifulSoup(resp.text, "html.parser")
+            for block in soup.find_all(["div", "article", "li"]):
+                txt = block.get_text(" ", strip=True)
+                if 40 < len(txt) < 500 and re.search(r"[45]\s*\*", txt) and re.search(r"\d[\d\s]{2,5}\s*(?:byn|руб)", txt, re.I):
+                    a_tag = block.find("a", href=True)
+                    link = a_tag["href"] if a_tag else hb_url
+                    if link.startswith("/"):
+                        link = hb_base + link
+                    parsed = parse_card_data(txt, link, "Holiday.by")
+                    if parsed:
+                        tours.append(parsed)
+    except Exception as e:
+        print(f"Ошибка Holiday.by: {e}")
+
+    # 3. Проверенные белорусские Telegram-каналы
+    tg_web = "https://" + "t.me" + "/s/"
+    tg_sources = [
         ("TEZ TOUR BY", tg_web + "teztourby"),
         ("Ростинг TG", tg_web + "rosting_by"),
         ("Coral BY TG", tg_web + "coraltravel_by"),
@@ -152,120 +265,34 @@ def fetch_tours():
         ("Санни Холидейз", tg_web + "sunnyholidays_by")
     ]
 
-    USD_TO_BYN = 3.25
-
-    for source_name, url in sources:
+    for source_name, url in tg_sources:
         try:
             resp = requests.get(url, headers=headers, timeout=12)
             if resp.status_code != 200:
                 continue
             soup = BeautifulSoup(resp.text, "html.parser")
-
-            messages = soup.find_all("div", class_="tgme_widget_message_text")
-            for msg in messages[-20:]:
-                text = msg.get_text(" ", strip=True)
-                text_low = text.lower()
-                if not any(r in text_low for r in TARGET_RESORTS) or "минск" not in text_low:
+            for msg_wrap in soup.find_all("div", class_="tgme_widget_message"):
+                text_el = msg_wrap.find("div", class_="tgme_widget_message_text")
+                if not text_el:
                     continue
-
-                per_person = any(
-                    k in text_low for k in ["за 1 чел", "за человека", "1/2 dbl", "на человека"]
-                )
-
-                byn_match = re.search(r"(\d[\d\s]{2,6})\s*(?:byn|р\.|руб)", text_low)
-                usd_match = re.search(r"(?:от\s*)?(\d[\d\s]{2,5})\s*(?:usd|\$)", text_low)
-
-                if byn_match:
-                    raw_price = int(re.sub(r"\s+", "", byn_match.group(1)))
-                elif usd_match:
-                    raw_usd = int(re.sub(r"\s+", "", usd_match.group(1)))
-                    raw_price = int(raw_usd * USD_TO_BYN)
-                else:
+                text = text_el.get_text(" ", strip=True)
+                if "минск" not in text.lower():
                     continue
-
-                if per_person:
-                    total_price = raw_price * 4
-                elif raw_price < 7500:
-                    total_price = raw_price * 2
-                else:
-                    total_price = raw_price
-
-                nights_match = re.search(r"(\d{1,2})\s*ноч", text_low)
-                nights = int(nights_match.group(1)) if nights_match else 7
-
-                stars_match = re.search(r"([45])\s*\*", text)
-                stars = int(stars_match.group(1)) if stars_match else 0
-
-                meal = (
-                    "UAI" if ("uai" in text_low or "ультра" in text_low)
-                    else ("AI" if ("ai" in text_low or "всё включено" in text_low or "все включено" in text_low) else "")
-                )
-                resort = "Хургада" if any(x in text_low for x in ["хургад", "макади", "сахл"]) else "Шарм-эль-Шейх"
-                title = text[:65].strip() + "..."
-
-                tours.append({
-                    "id": f"{source_name}_{total_price}_{nights}_{title[:20]}",
-                    "hotel": title,
-                    "resort": resort,
-                    "nights": nights,
-                    "stars": stars,
-                    "meal": meal,
-                    "price": total_price,
-                    "date": "Ближайшие вылеты",
-                    "source": source_name,
-                    "link": url.replace("/s/", "/")
-                })
+                post_link = msg_wrap.get("data-post", "")
+                direct_link = ("https://" + "t.me/" + post_link) if post_link else url.replace("/s/", "/")
+                parsed = parse_card_data(text, direct_link, source_name)
+                if parsed:
+                    tours.append(parsed)
         except Exception as e:
-            print(f"Ошибка источника {source_name}: {e}")
+            print(f"Ошибка канала {source_name}: {e}")
 
-    # Парсинг витрины горящих туров с сайта Sunny-days.by
-    try:
-        sd_url = "https://" + "sunny-days.by"
-        resp = requests.get(sd_url, headers=headers, timeout=15)
-        if resp.status_code == 200:
-            soup = BeautifulSoup(resp.text, "html.parser")
-            for card in soup.find_all(["div", "article"], class_=re.compile(r"tour|hot|card|item", re.I)):
-                text = card.get_text(" ", strip=True)
-                text_low = text.lower()
-                if not any(r in text_low for r in TARGET_RESORTS) or "минск" not in text_low:
-                    continue
-
-                price_match = re.search(r"(\d[\d\s]{2,6})\s*(?:byn|р\.|руб)", text_low)
-                if not price_match:
-                    continue
-                raw_price = int(re.sub(r"\s+", "", price_match.group(1)))
-                total_price = raw_price * 2 if raw_price < 7500 else raw_price
-
-                nights_match = re.search(r"(\d{1,2})\s*ноч", text_low)
-                nights = int(nights_match.group(1)) if nights_match else 7
-
-                stars_match = re.search(r"([45])\s*\*", text)
-                stars = int(stars_match.group(1)) if stars_match else 0
-
-                meal = (
-                    "UAI" if ("uai" in text_low or "ультра" in text_low)
-                    else ("AI" if ("ai" in text_low or "всё включено" in text_low or "все включено" in text_low) else "")
-                )
-                resort = "Хургада" if any(x in text_low for x in ["хургад", "макади", "сахл"]) else "Шарм-эль-Шейх"
-                title = text[:65].strip() + "..."
-
-                tours.append({
-                    "id": f"SunnyDays_{total_price}_{nights}_{title[:20]}",
-                    "hotel": title,
-                    "resort": resort,
-                    "nights": nights,
-                    "stars": stars,
-                    "meal": meal,
-                    "price": total_price,
-                    "date": "Ближайшие вылеты",
-                    "source": "Sunny-days.by",
-                    "link": sd_url
-                })
-    except Exception as e:
-        print(f"Ошибка сайта Sunny-days.by: {e}")
-
-    return tours
-    
+    # Убираем дубликаты по связке (отель + цена + ночи)
+    unique = {}
+    for t in tours:
+        key = f"{t['hotel'].lower()}_{t['price']}_{t['nights']}"
+        if key not in unique:
+            unique[key] = t
+    return list(unique.values())
     # ================= ОСНОВНОЙ ЦИКЛ ПРОВЕРКИ =================
 def run_scan(manual=False):
     global is_scanning
@@ -285,15 +312,14 @@ def run_scan(manual=False):
 
         if new_tours:
             for tour in new_tours:
-                badge = "💎 <b>ТОП-ОТЕЛЬ (Белый список)</b>\n" if is_whitelisted(tour["hotel"]) else ""
+                               badge = "🚨 <b>ТОП! (Белый список)</b>\n" if is_whitelisted(tour["hotel"]) else ""
+                one_room = tour.get("one_room", tour["price"] // 2)
                 msg = (
                     f"{badge}"
-                    f"🏨 <b>{tour['hotel']}</b>\n"
-                    f"📍 Курорт: {tour['resort']} (вылет из Минска)\n"
-                    f"🌙 Ночей: <b>{tour['nights']}</b> | 🍽 Питание: <b>{tour['meal']}</b>\n"
-                    f"📅 Вылет: {tour['date']}\n"
-                    f"💰 Цена (4 взр / 2 номера): <b>{tour['price']} BYN</b>\n"
-                    f"🔎 Источник: <a href='{tour['link']}'>{tour['source']}</a>"
+                    f"🏨 <b>{tour['hotel']}</b> ({tour['resort']})\n"
+                    f"📅 Вылет: {tour['date']} | 🌙 <b>{tour['nights']} нч</b> | 🍽 <b>{tour['meal']}</b>\n"
+                    f"💰 1 номер: {one_room} BYN | 4 чел: <b>{tour['price']} BYN</b>\n"
+                    f"🔗 <a href='{tour['link']}'>Открыть тур ({tour['source']})</a>"
                 )
                 send_telegram(msg)
                 history.append(tour["id"])
